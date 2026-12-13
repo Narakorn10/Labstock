@@ -2,6 +2,7 @@ import axios from 'axios';
 import type { AppEventsResponse } from '@/lib/app-events-types';
 import type { ConfirmResult } from '@/lib/count-work-orders';
 import type { ItemUsageDetail } from '@/lib/reagent-item-usage';
+import type { NewLotNotice } from '@/lib/new-lot-notice';
 
 // Create axios instance
 const instance = axios.create();
@@ -168,6 +169,10 @@ export interface User {
 export interface ApiResponse<T = unknown> {
   success: boolean;
   message?: string;
+  /** /api/receive: lots whose number was never in stock for that item (see new-lot-notice.ts) */
+  newLots?: NewLotNotice[];
+  /** /api/dispense: lots dispensed for the first time (see new-lot-notice.ts) */
+  firstUseLots?: NewLotNotice[];
   error?: string;
   data?: T;
   user?: User;
