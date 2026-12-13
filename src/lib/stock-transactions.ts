@@ -4,6 +4,11 @@ import { AppError } from "@/lib/errors";
 import { andDept, andDeptWrite, deptInsert, deptWhere, writeDepartmentId, type DepartmentScope } from "@/lib/scoped-db";
 import { notifyUsers, notifyUsersVendorScoped } from "@/lib/notifications";
 import type { LowStockItem } from "@/lib/line-flex-templates";
+import type { NewLotNotice } from "@/lib/new-lot-notice";
+import { REFILL_ACTION } from "@/lib/real-usage";
+
+// Log actions that mean "this lot was taken out for use" (the same two that real-usage counts as usage).
+const DISPENSE_ACTION = "เบิกไปหน้างาน";
 
 export interface StockBatchItem {
   inventoryId?: number;
@@ -30,6 +35,46 @@ const getActorName = (user: AuthenticatedUser) => {
 function recipientDepartmentFilter(scope: DepartmentScope) {
   if (scope.mode !== "one") return sql``;
   return sql` AND (u.role = 'Vendor' OR EXISTS (SELECT 1 FROM user_departments ud WHERE ud.username = n.username AND ud.department_id = ${scope.departmentId}))`;
+}
+
+// Lots (item + exact lot number, within the department scope) that no inventory row has ever carried.
+// inventory rows are never deleted, so a lot that once existed (even at quantity 0) is not new.
+// Duplicates inside one batch are reported once. Runs before the write transaction.
+async function findUnseenLots(candidates: NewLotNotice[], scope: DepartmentScope): Promise<NewLotNotice[]> {
+  const checked = new Set<string>();
+  const unseen: NewLotNotice[] = [];
+  for (const c of candidates) {
+    const key = `${c.itemId.toLowerCase()}\u0000${c.lotNo}`;
+    if (checked.has(key)) continue;
+    checked.add(key);
+    const rows = await sql`
+      SELECT 1 FROM inventory
+      WHERE LOWER(item_id) = LOWER(${c.itemId}) AND lot_no = ${c.lotNo}${andDept(scope)}
+      LIMIT 1
+    `;
+    if (rows.length === 0) unseen.push(c);
+  }
+  return unseen;
+}
+
+// Lots that have no log of being taken out for use yet (first dispense of the lot). Runs before the write transaction,
+// so the dispense about to be written does not count. A race of two first dispenses may warn both users: harmless.
+async function findNeverUsedLots(candidates: NewLotNotice[], scope: DepartmentScope): Promise<NewLotNotice[]> {
+  const checked = new Set<string>();
+  const neverUsed: NewLotNotice[] = [];
+  for (const c of candidates) {
+    const key = `${c.itemId.toLowerCase()}\u0000${c.lotNo}`;
+    if (checked.has(key)) continue;
+    checked.add(key);
+    const rows = await sql`
+      SELECT 1 FROM logs
+      WHERE LOWER(item_id) = LOWER(${c.itemId}) AND lot_no = ${c.lotNo}
+        AND action IN (${DISPENSE_ACTION}, ${REFILL_ACTION})${andDept(scope)}
+      LIMIT 1
+    `;
+    if (rows.length === 0) neverUsed.push(c);
+  }
+  return neverUsed;
 }
 
 async function notifyLowStockForAffectedItems(itemIds: string[], scope: DepartmentScope) {
@@ -127,8 +172,13 @@ export async function runReceiveBatch(
     throw new AppError("REAGENT_INACTIVE", { message: `สารเคมีรายการนี้ถูกปิดใช้งานแล้ว (${label})`, detail: `REAGENT_INACTIVE: ${inactive.itemId}` });
   }
   if (validItems.length === 0) {
-    return { success: true, message: 'ไม่มีรายการที่ต้องรับเข้า' };
+    return { success: true, message: 'ไม่มีรายการที่ต้องรับเข้า', newLots: [] as NewLotNotice[] };
   }
+
+  const newLots = await findUnseenLots(
+    validItems.map((item) => ({ itemId: item.itemId, lotNo: item.lotNo, name: item.name || itemNameMap[item.itemId.toLowerCase()] || "Unknown" })),
+    scope
+  );
 
   const actor = getActorName(user);
   await sql.transaction((transaction) => validItems.flatMap((item) => [
@@ -190,6 +240,7 @@ export async function runReceiveBatch(
   return {
     success: true,
     message: `รับเข้าสำเร็จ ${validItems.length} รายการ`,
+    newLots,
   };
 }
 
@@ -212,7 +263,7 @@ export async function runDispenseBatch(
 
   // One lot can sit in several inventory rows (one per receive day). The chosen row is used first;
   // if it cannot cover the quantity the rest comes from the other rounds of the same lot, oldest expiry first.
-  const preparedItems: Array<StockBatchItem & { targetItemId: string; targetLotNo: string; qtyToSubtract: number; allocations: Array<{ inventoryId: number; qty: number }> }> = [];
+  const preparedItems: Array<StockBatchItem & { targetItemId: string; targetLotNo: string; usedLotNo: string; qtyToSubtract: number; allocations: Array<{ inventoryId: number; qty: number }> }> = [];
   const reservedInBatch = new Map<number, number>();
   for (const item of batchItems) {
     const chosenInventoryId = Number(item.inventoryId);
@@ -233,7 +284,7 @@ export async function runDispenseBatch(
     }
 
     const candidateRows = await sql`
-      SELECT id, quantity
+      SELECT id, quantity, lot_no
       FROM inventory
       WHERE LOWER(item_id) = LOWER(${targetItemId})
         AND quantity > 0${andDept(scope)}
@@ -266,12 +317,18 @@ export async function runDispenseBatch(
       const label = name ? `${name} (${targetItemId})` : targetItemId;
       throw new AppError("REAGENT_STOCK_INSUFFICIENT", { message: `จำนวนคงเหลือไม่พอสำหรับรายการที่เบิก (${label})`, detail: `REAGENT_STOCK_INSUFFICIENT: ${targetItemId}` });
     }
-    preparedItems.push({ ...item, targetItemId, targetLotNo, qtyToSubtract, allocations });
+    // The lot really dispensed is the lot of the rows used (it can differ from the one typed when inventoryId picks another row).
+    preparedItems.push({ ...item, targetItemId, targetLotNo, usedLotNo: String(candidateRows[0].lot_no), qtyToSubtract, allocations });
   }
 
   if (preparedItems.length === 0) {
-    return { success: true, message: 'ไม่มีรายการที่ต้องเบิกจ่าย' };
+    return { success: true, message: 'ไม่มีรายการที่ต้องเบิกจ่าย', firstUseLots: [] as NewLotNotice[] };
   }
+
+  const firstUseLots = await findNeverUsedLots(
+    preparedItems.map((item) => ({ itemId: item.targetItemId, lotNo: item.usedLotNo, name: item.name || masterMap[item.targetItemId.toLowerCase()] || "Unknown" })),
+    scope
+  );
 
   const actor = getActorName(user);
   const d = deptInsert(scope);
@@ -335,5 +392,6 @@ export async function runDispenseBatch(
   return {
     success: true,
     message: "เบิกจ่ายสำเร็จ",
+    firstUseLots,
   };
 }
