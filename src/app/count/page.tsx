@@ -242,11 +242,12 @@ export default function CountPage() {
       try {
         const workOrder = await apiClient.saveCountWorkOrder(jobType, entries.map((entry) => ({ itemId: entry.item.itemId, countedQty: entry.actual })));
         outcome.workOrderId = workOrder.id;
-        const alreadyDispensed = new Set((workOrder.alreadyDispensed || []).map((itemId) => itemId.toLowerCase()));
+        const alreadyRefilled = new Map((workOrder.alreadyDispensedDetails || []).map((entry) => [entry.itemId.toLowerCase(), entry]));
         const complete: RefillPreviewItem[] = [];
         entries.forEach((entry) => {
           const problem = { itemId: entry.item.itemId, name: entry.item.name, requiredQty: entry.needed, available: entry.dispensed };
-          if (alreadyDispensed.has(entry.item.itemId.toLowerCase())) outcome.problems.push({ ...problem, kind: "NOT_PENDING" });
+          const refilled = alreadyRefilled.get(entry.item.itemId.toLowerCase());
+          if (refilled) outcome.problems.push({ ...problem, kind: "ALREADY_REFILLED", refilledAt: refilled.refilledAt, refilledOrderId: refilled.workOrderId });
           else if (entry.status === "complete") complete.push(entry);
           else outcome.problems.push({ ...problem, kind: entry.status === "partial" ? "PARTIAL_STOCK" : "NO_STOCK" });
         });

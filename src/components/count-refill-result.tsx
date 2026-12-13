@@ -14,6 +14,9 @@ export interface RefillProblem {
   requiredQty?: number | null;
   available?: number;
   detail?: string;
+  /** ALREADY_REFILLED: when and from which count order this reagent was refilled this week */
+  refilledAt?: string | null;
+  refilledOrderId?: number | null;
 }
 
 export interface RefillOutcome {
@@ -25,7 +28,14 @@ export interface RefillOutcome {
 
 export const problemsFromFailures = (failed: ConfirmFailure[]): RefillProblem[] => failed.map((item) => ({
   itemId: item.itemId, name: item.name || item.itemId, kind: item.reason, requiredQty: item.requiredQty, available: item.available,
+  refilledAt: item.refilledAt, refilledOrderId: item.refilledOrderId,
 }));
+
+export const formatRefillTime = (value: string | null | undefined) => {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return "ก่อนหน้านี้ในสัปดาห์นี้";
+  return `${date.toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Bangkok" })} เวลา ${date.toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Bangkok" })} น.`;
+};
 
 // A 409 from the confirm API carries per-item reasons; anything else becomes one general error.
 export const problemsFromError = (error: unknown): RefillProblem[] => {
@@ -52,8 +62,12 @@ function describe(problem: RefillProblem, workOrderId: number | null) {
       return { reason: "ยอดที่ส่งไม่ตรงกับยอดที่ต้องเบิกในใบงาน", next: "รีเฟรชหน้า ตรวจยอดนับให้ถูกต้อง แล้วยืนยันอีกครั้ง" };
     case "INACTIVE":
       return { reason: "น้ำยาถูกปิดใช้งานแล้ว", next: "ไม่ต้องเบิก หากยังใช้งานอยู่ ให้ Admin/Manager เปิดใช้งานที่หน้า Master Data" };
+    case "ALREADY_REFILLED": {
+      const from = problem.refilledOrderId ? (problem.refilledOrderId === workOrderId ? "จากใบงานนี้" : `จากใบงาน #${problem.refilledOrderId}`) : "";
+      return { reason: `รอบสัปดาห์นี้เติมไปแล้วเมื่อ ${formatRefillTime(problem.refilledAt)} ${from}`.trim(), next: "ไม่ต้องเบิกซ้ำ ระบบไม่หักสต็อกอีก หากยอดจริงยังขาด ให้แจ้งผู้ดูแลก่อนเบิกเพิ่ม" };
+    }
     case "NOT_PENDING":
-      return { reason: "เบิกไปแล้วในใบงานนี้ หรือไม่มีในใบงาน", next: "ไม่ต้องทำอะไรเพิ่ม ดูประวัติได้ในส่วน \"เบิกแล้ว\" ของใบงาน" };
+      return { reason: "รายการนี้ไม่มียอดค้างเบิกในใบงานนี้ (เบิกไปแล้ว หรือไม่ได้อยู่ในใบงาน)", next: "ตรวจประวัติในส่วน \"เบิกแล้ว\" ของใบงาน" };
     default:
       return { reason: problem.detail || "เกิดข้อผิดพลาด", next: "ลองใหม่อีกครั้ง หากยังไม่สำเร็จ ให้แจ้งผู้ดูแลระบบพร้อมเลขใบงาน" };
   }
