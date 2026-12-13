@@ -18,12 +18,14 @@ import {
   XCircle,
 } from "lucide-react";
 import PinInput from "@/components/mobile/pin-input";
+import FirstUseNotice from "@/components/first-use-notice";
 import QtyStepper from "@/components/mobile/qty-stepper";
 import ScanLastBar from "@/components/mobile/scan-last-bar";
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from "@/lib/api-client";
 import { findMatchingReagentWithV2 } from "@/lib/barcode-parser";
 import { reconcileCartWithLots } from "@/lib/dispense-lots";
 import { applyDispenseScan, formatDoneLabel, summarizeCart, todayInBangkok, undoScanUnit } from "@/lib/dispense-scan";
+import { formatFirstUseNotice, type NewLotNotice } from "@/lib/new-lot-notice";
 import { primeScanAudio } from "@/lib/scan-audio";
 import { formatThaiDate } from "@/lib/thai-date";
 import QRScanner from "@/components/lazy-qr-scanner";
@@ -92,6 +94,7 @@ export default function LiffDispenseWorkflow() {
   const [cart, setCart] = useState<MobileCartItem[]>([]);
   const [scanHistory, setScanHistory] = useState<string[]>([]);
   const [lastScan, setLastScan] = useState<LastScan | null>(null);
+  const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "warn" | "error"; msg: string } | null>(null);
   const [purpose, setPurpose] = useState("");
   const [otherPurpose, setOtherPurpose] = useState(false);
@@ -487,7 +490,7 @@ export default function LiffDispenseWorkflow() {
         }),
       });
 
-      const result = await response.json() as { error?: string; approver?: { name: string; role: string } };
+      const result = await response.json() as { error?: string; approver?: { name: string; role: string }; firstUseLots?: NewLotNotice[] };
       if (!response.ok) {
         throw new Error(result.error || "ส่งรายการไม่สำเร็จ");
       }
@@ -496,6 +499,7 @@ export default function LiffDispenseWorkflow() {
         type: "success",
         msg: `เบิกจ่าย ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || user?.name || approverUsername}`,
       });
+      setFirstUseNotice(formatFirstUseNotice(result.firstUseLots ?? []));
       commitCart(
         cartRef.current
           .map((item) => {
@@ -644,6 +648,8 @@ export default function LiffDispenseWorkflow() {
         </header>
 
         <div className="space-y-3 px-4 py-3">
+          {firstUseNotice && <FirstUseNotice message={firstUseNotice} onDismiss={() => setFirstUseNotice(null)} />}
+
           {feedback && (
             <div
               className={`flex items-start gap-3 rounded-2xl border p-3.5 ${

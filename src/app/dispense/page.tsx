@@ -15,6 +15,8 @@ import {
   todayInBangkok,
   undoScanUnit,
 } from '@/lib/dispense-scan';
+import FirstUseNotice from '@/components/first-use-notice';
+import { formatFirstUseNotice } from '@/lib/new-lot-notice';
 import { primeScanAudio } from '@/lib/scan-audio';
 import { ErrorNotice } from '@/components/error-notice';
 import { parseApiError, type ApiErrorInfo } from '@/lib/api-errors-client';
@@ -67,6 +69,7 @@ export default function DispensePage() {
   const [showResults, setShowResults] = useState(false);
   const [scanHistory, setScanHistory] = useState<string[]>([]);
   const [lastScan, setLastScan] = useState<LastScan | null>(null);
+  const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const cartIdRef = useRef(0);
   const cartRef = useRef<CartItem[]>([]);
   const submittingRef = useRef(false);
@@ -371,7 +374,8 @@ export default function DispensePage() {
 
       setSubmitting(true);
       setSubmitError(null);
-      await apiClient.dispenseBatch(validItems);
+      const dispenseResult = await apiClient.dispenseBatch(validItems);
+      setFirstUseNotice(formatFirstUseNotice(dispenseResult.firstUseLots ?? []));
 
       commitCart(
         cartRef.current
@@ -539,6 +543,8 @@ export default function DispensePage() {
           </form>
 
           {/* Feedback */}
+          {firstUseNotice && <FirstUseNotice message={firstUseNotice} onDismiss={() => setFirstUseNotice(null)} />}
+
           {feedback && (
             <div role="status" className={`flex items-start gap-3 rounded-xl px-3.5 py-3 text-sm font-medium ${feedback.type === 'success' ? 'bg-ok-bg text-ok' : feedback.type === 'warn' ? 'border border-warn/25 bg-warn-bg text-warn' : 'bg-crit-bg text-crit'}`}>
               {feedback.type === 'warn' && (

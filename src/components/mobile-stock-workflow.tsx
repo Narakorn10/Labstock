@@ -5,6 +5,8 @@ import Link from 'next/link';
 import Modal from '@/components/modal';
 import QtyStepper from '@/components/mobile/qty-stepper';
 import ScanResultSheet, { LastAddedItem } from '@/components/mobile/scan-result-sheet';
+import FirstUseNotice from '@/components/first-use-notice';
+import { formatFirstUseNotice, type NewLotNotice } from '@/lib/new-lot-notice';
 import ScanLastBar from '@/components/mobile/scan-last-bar';
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
@@ -85,6 +87,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const [lastAdded, setLastAdded] = useState<LastAddedItem | null>(null);
   const [scanHistory, setScanHistory] = useState<string[]>([]);
   const [lastScan, setLastScan] = useState<LastScanItem | null>(null);
+  const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const [showResults, setShowResults] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [approverUsername, setApproverUsername] = useState('');
@@ -513,7 +516,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
           }),
         });
 
-        const result = await response.json() as { error?: string; approver?: { name: string; role: string } };
+        const result = await response.json() as { error?: string; approver?: { name: string; role: string }; firstUseLots?: NewLotNotice[] };
         if (!response.ok) {
           throw new Error(result.error || 'ส่งรายการไม่สำเร็จ');
         }
@@ -524,6 +527,8 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             ? `รับเข้า ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || approverUsername}`
             : `เบิกจ่าย ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || lineApprover?.name || approverUsername}`,
         });
+
+        setFirstUseNotice(isReceive ? null : formatFirstUseNotice(result.firstUseLots ?? []));
 
         if (isReceive) {
           commitCart([]);
@@ -599,6 +604,8 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             </Link>
           </div>
         </div>
+
+        {firstUseNotice && <FirstUseNotice message={firstUseNotice} onDismiss={() => setFirstUseNotice(null)} />}
 
         {feedback && (
           <div
