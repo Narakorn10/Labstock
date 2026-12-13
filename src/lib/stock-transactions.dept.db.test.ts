@@ -76,7 +76,7 @@ describe("runDispenseBatch with a department scope", () => {
   it("a) dispenses an item of the user's own department, decreases stock and logs the department", async () => {
     const result = await runDispenseBatch([{ itemId: "MB-000001", lotNo: "LB1", qty: 3 }], userB, audit, ONE_B);
 
-    expect(result).toEqual({ success: true, message: "เบิกจ่ายสำเร็จ" });
+    expect(result).toEqual({ success: true, message: "เบิกจ่ายสำเร็จ", firstUseLots: [{ itemId: "MB-000001", lotNo: "LB1", name: "Dept B item 1" }] });
     expect(await stock()).toEqual([`A-000002/LA1/d${DEPT_A}=10`, `MB-000001/LB1/d${DEPT_B}=7`, `MB-000002/LB2/d${DEPT_B}=4`]);
     const logs = await dispenseLogs();
     expect(logs).toHaveLength(1);
@@ -226,7 +226,7 @@ describe("runDispenseBatch with a department scope", () => {
 
   it("j2) a cart with only qty <= 0 lines does nothing", async () => {
     const result = await runDispenseBatch([{ itemId: "A-000002", lotNo: "LA1", qty: 0 }], userB, audit, ONE_B);
-    expect(result).toEqual({ success: true, message: "ไม่มีรายการที่ต้องเบิกจ่าย" });
+    expect(result).toEqual({ success: true, message: "ไม่มีรายการที่ต้องเบิกจ่าย", firstUseLots: [] });
   });
 
   it("k) a row moved to another department between the check and the write is caught by the transaction asserts", async () => {
@@ -406,7 +406,7 @@ describe("runReceiveBatch with a department scope", () => {
       { itemId: "MB-000001", lotNo: "LN10", qty: 2 },
     ], userB, audit, ONE_B);
 
-    expect(result).toEqual({ success: true, message: "รับเข้าสำเร็จ 1 รายการ" });
+    expect(result).toEqual({ success: true, message: "รับเข้าสำเร็จ 1 รายการ", newLots: [{ itemId: "MB-000001", lotNo: "LN10", name: "Dept B item 1" }] });
     expect((await lotRows("LN10")).map((row) => [row.item_id, row.department_id])).toEqual([["MB-000001", DEPT_B]]);
     expect(await receiveLogs()).toHaveLength(1);
   });

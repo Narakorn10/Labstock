@@ -1,5 +1,6 @@
 'use client';
 
+import { formatNewLotReceivedNotice } from '@/lib/new-lot-notice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth-provider';
 import { apiClient, BarcodePattern, Reagent } from '@/lib/api-client';
@@ -242,8 +243,9 @@ export default function ReceivePage() {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await apiClient.receiveBatch(validItems);
-      setFeedback({ type: 'success', msg: 'บันทึกรายการรับน้ำยาเข้าคลังเรียบร้อยแล้ว' });
+      const result = await apiClient.receiveBatch(validItems);
+      const newLotNotice = formatNewLotReceivedNotice(result.newLots ?? []);
+      setFeedback({ type: 'success', msg: `บันทึกรายการรับน้ำยาเข้าคลังเรียบร้อยแล้ว${newLotNotice ? ` — ${newLotNotice}` : ''}` });
       setCart([]);
       await loadLookupData();
       } catch (err: unknown) {
