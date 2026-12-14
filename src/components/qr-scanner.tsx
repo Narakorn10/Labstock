@@ -368,7 +368,7 @@ export default function QRScanner({
         className="fixed inset-0 z-[100] flex flex-col bg-[#0d1116] text-white"
         onPointerDown={handlePointerDown}
       >
-        <div className="flex items-center gap-3 px-[18px] pb-2 pt-3">
+        <div className="flex items-center gap-3 px-[18px] pb-3 pt-[max(env(safe-area-inset-top),20px)]">
           <button
             type="button"
             onClick={handleClose}
@@ -384,8 +384,8 @@ export default function QRScanner({
           <span className="size-11 shrink-0" aria-hidden="true" />
         </div>
 
-        <div className={`flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto px-[18px] ${continuous ? '' : 'justify-center gap-4'}`}>
-          <div className={`relative w-full max-w-md shrink-0 overflow-hidden rounded-[22px] bg-[#161b22] transition-colors ${continuous ? 'h-[26dvh] min-h-[150px]' : 'aspect-square'} ${mobileRingClass}`}>
+        <div className={`flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto ${continuous ? 'px-3' : 'px-[18px] justify-center gap-4'}`}>
+          <div className={`relative w-full max-w-md shrink-0 overflow-hidden rounded-[22px] bg-[#161b22] transition-colors ${continuous ? 'h-[40dvh] min-h-[220px]' : 'aspect-square'} ${mobileRingClass}`}>
             <div id={scannerId} className="h-full w-full" />
 
             {activeStatus === 'ok' && (
@@ -502,10 +502,10 @@ export default function QRScanner({
 
   return (
     <div
-      className={`fixed inset-0 bg-black z-[100] flex flex-col items-center p-4 ${continuous ? 'justify-start overflow-hidden' : 'justify-center'}`}
+      className={`fixed inset-0 bg-black z-[100] flex flex-col items-center p-4 ${continuous ? 'justify-start overflow-hidden pt-[max(env(safe-area-inset-top),24px)]' : 'justify-center'}`}
       onPointerDown={handlePointerDown}
     >
-      <div className={`w-full max-w-lg shrink-0 ${continuous ? 'h-[26dvh] min-h-[150px]' : 'aspect-square'} bg-gray-900 rounded-3xl overflow-hidden relative shadow-2xl border-2 transition-all duration-300 ${defaultBorderClass}`}>
+      <div className={`w-full max-w-lg shrink-0 ${continuous ? 'h-[40dvh] min-h-[220px]' : 'aspect-square'} bg-gray-900 rounded-3xl overflow-hidden relative shadow-2xl border-2 transition-all duration-300 ${defaultBorderClass}`}>
         <div id={scannerId} className="w-full h-full" />
 
         {activeStatus === 'ok' && (
