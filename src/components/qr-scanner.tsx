@@ -50,10 +50,18 @@ function getPreferredCamera(cameras: CameraDevice[]) {
   return cameras[cameras.length - 1];
 }
 
-function getScannerConfig() {
+function getScannerConfig(continuous: boolean) {
   return {
     fps: 15,
     qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+      // Continuous mode: one wide, tall box that fits both QR codes and 1D barcodes.
+      // The library draws this frame itself, so what the user sees is what gets decoded.
+      if (continuous) {
+        return {
+          width: Math.floor(viewfinderWidth * 0.92),
+          height: Math.floor(viewfinderHeight * 0.7),
+        };
+      }
       const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
       const boxSize = Math.floor(minEdge * 0.8);
       return { width: boxSize, height: boxSize };
@@ -282,7 +290,7 @@ export default function QRScanner({
 
         await scanner.start(
           selectedCameraId || { facingMode: 'environment' },
-          getScannerConfig(),
+          getScannerConfig(continuousRef.current),
           (decodedText) => handleDecodedText(decodedText),
           () => {
             // Keep scanning through frames that do not decode cleanly.
@@ -381,7 +389,22 @@ export default function QRScanner({
             <p className="text-xs tracking-[0.14em] text-[#9aa3ad]">สแกนก่อน</p>
             <p className="truncate font-semibold">{title || 'สแกนบาร์โค้ด'}</p>
           </div>
-          <span className="size-11 shrink-0" aria-hidden="true" />
+          {continuous && cameras.length > 1 ? (
+            <select
+              value={selectedCameraId}
+              onChange={(event) => handleCameraChange(event.target.value)}
+              aria-label="เลือกกล้อง"
+              className="min-h-11 w-24 shrink-0 rounded-full border border-white/10 bg-white/10 px-2 text-xs text-white outline-none"
+            >
+              {cameras.map((camera, index) => (
+                <option key={camera.id} value={camera.id} className="text-gray-900">
+                  {camera.label || `กล้อง ${index + 1}`}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="size-11 shrink-0" aria-hidden="true" />
+          )}
         </div>
 
         <div className={`flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto ${continuous ? 'px-3' : 'px-[18px] justify-center gap-4'}`}>
@@ -394,7 +417,7 @@ export default function QRScanner({
               </div>
             )}
 
-            {!error && isScannerStarted && !isSuccess && !isProcessing && !(continuous && flash) && (
+            {!continuous && !error && isScannerStarted && !isSuccess && !isProcessing && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div className="relative h-[min(170px,80%)] w-[min(260px,85%)] rounded-[22px] border-[3px] border-white shadow-[0_0_0_2000px_rgba(13,17,22,0.45)]">
                   <div className="absolute inset-x-3.5 top-0 h-0.5 animate-[scan_2s_ease-in-out_infinite] bg-[oklch(0.7_0.17_150)] shadow-[0_0_12px_oklch(0.7_0.17_150)]" />
@@ -421,7 +444,7 @@ export default function QRScanner({
             <div
               aria-live={flash?.status === 'error' ? 'assertive' : 'polite'}
               role={flash?.status === 'error' ? 'alert' : 'status'}
-              className={`w-full max-w-md text-sm font-medium ${
+              className={`w-full max-w-md text-sm font-medium empty:-mt-3 ${
                 flash?.message ? 'rounded-xl bg-white/[0.06] px-3 py-2 ' : ''
               }${
                 flash?.status === 'error'
@@ -439,7 +462,7 @@ export default function QRScanner({
 
           {!continuous && <p className="text-[13px] text-[#c7ced6]">วางบาร์โค้ด GS1 หรือ QR ให้อยู่ในกรอบ</p>}
 
-          {cameras.length > 1 && (
+          {!continuous && cameras.length > 1 && (
             <label className="w-full max-w-md">
               <span className="mb-1.5 flex items-center gap-2 text-xs text-[#9aa3ad]">
                 <Camera size={14} />
@@ -514,7 +537,7 @@ export default function QRScanner({
           </div>
         )}
 
-        {!error && isScannerStarted && !isSuccess && !isProcessing && !(continuous && flash) && (
+        {!continuous && !error && isScannerStarted && !isSuccess && !isProcessing && (
           <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
             <div className="w-[250px] h-[250px] border-2 border-blue-500 rounded-lg animate-pulse">
               <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-white"></div>
