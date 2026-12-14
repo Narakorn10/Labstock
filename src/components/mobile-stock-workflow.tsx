@@ -7,7 +7,7 @@ import QtyStepper from '@/components/mobile/qty-stepper';
 import ScanResultSheet, { LastAddedItem } from '@/components/mobile/scan-result-sheet';
 import FirstUseNotice from '@/components/first-use-notice';
 import { formatFirstUseNotice, type NewLotNotice } from '@/lib/new-lot-notice';
-import ScanLastBar from '@/components/mobile/scan-last-bar';
+import ScanQueueList from '@/components/mobile/scan-queue-list';
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
 import { applyDispenseScan, formatDoneLabel, summarizeCart, todayInBangkok, undoScanUnit } from '@/lib/dispense-scan';
@@ -85,7 +85,6 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const [cart, setCart] = useState<MobileCartItem[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warn'; msg: string } | null>(null);
   const [lastAdded, setLastAdded] = useState<LastAddedItem | null>(null);
-  const [scanHistory, setScanHistory] = useState<string[]>([]);
   const [lastScan, setLastScan] = useState<LastScanItem | null>(null);
   const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const [showResults, setShowResults] = useState(false);
@@ -335,7 +334,6 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
       }
 
       commitCart(result.cart);
-      setScanHistory((prev) => [...prev, result.row.cartId]);
       setLastScan({
         cartId: result.row.cartId,
         name: result.row.name,
@@ -378,16 +376,12 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
     setLastAdded(null);
   };
 
-  const undoLastScan = () => {
-    const cartId = scanHistory[scanHistory.length - 1];
-    if (!cartId) return;
-
+  // Drops one unit of a scanned row (the "−" button in the scan list).
+  const decrementScanRow = (cartId: string) => {
     const nextCart = undoScanUnit(cartRef.current, cartId);
     commitCart(nextCart);
-    setScanHistory((prev) => prev.slice(0, -1));
-
     if (!nextCart.some((item) => item.cartId === cartId)) {
-      setLastScan(null);
+      setLastScan((current) => (current?.cartId === cartId ? null : current));
     }
   };
 
@@ -395,7 +389,6 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const openDispenseScanner = () => {
     primeScanAudio();
     setLastAdded(null);
-    setScanHistory([]);
     setLastScan(null);
     setScanMode(true);
     void refreshAndReconcile();
@@ -543,7 +536,6 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             .filter((item) => item.qty > 0);
           commitCart(remaining);
           setLastScan(null);
-          setScanHistory([]);
         }
 
         setLastAdded(null);
@@ -913,12 +905,11 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             title="เบิกจ่ายหน้างาน"
             continuous
             footer={
-              <ScanLastBar
-                item={lastScan}
-                qty={lastScan ? (cart.find((item) => item.cartId === lastScan.cartId)?.qty ?? 0) : 0}
-                warnings={lastScan?.warnings ?? []}
-                canUndo={scanHistory.length > 0}
-                onUndo={undoLastScan}
+              <ScanQueueList
+                rows={cart.filter((item) => item.qty > 0)}
+                highlightCartId={lastScan?.cartId ?? null}
+                highlightWarnings={lastScan?.warnings ?? []}
+                onDecrement={decrementScanRow}
               />
             }
             doneLabel={formatDoneLabel(summarizeCart(cart))}

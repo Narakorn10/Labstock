@@ -384,8 +384,8 @@ export default function QRScanner({
           <span className="size-11 shrink-0" aria-hidden="true" />
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-[18px]">
-          <div className={`relative aspect-square w-full max-w-md overflow-hidden rounded-[22px] bg-[#161b22] transition-colors ${mobileRingClass}`}>
+        <div className={`flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto px-[18px] ${continuous ? '' : 'justify-center gap-4'}`}>
+          <div className={`relative w-full max-w-md shrink-0 overflow-hidden rounded-[22px] bg-[#161b22] transition-colors ${continuous ? 'h-[26dvh] min-h-[150px]' : 'aspect-square'} ${mobileRingClass}`}>
             <div id={scannerId} className="h-full w-full" />
 
             {activeStatus === 'ok' && (
@@ -396,7 +396,7 @@ export default function QRScanner({
 
             {!error && isScannerStarted && !isSuccess && !isProcessing && !(continuous && flash) && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="relative h-[170px] w-[260px] rounded-[22px] border-[3px] border-white shadow-[0_0_0_2000px_rgba(13,17,22,0.45)]">
+                <div className="relative h-[min(170px,80%)] w-[min(260px,85%)] rounded-[22px] border-[3px] border-white shadow-[0_0_0_2000px_rgba(13,17,22,0.45)]">
                   <div className="absolute inset-x-3.5 top-0 h-0.5 animate-[scan_2s_ease-in-out_infinite] bg-[oklch(0.7_0.17_150)] shadow-[0_0_12px_oklch(0.7_0.17_150)]" />
                 </div>
               </div>
@@ -435,9 +435,9 @@ export default function QRScanner({
             </div>
           )}
 
-          {continuous && footer ? <div className="w-full max-w-md">{footer}</div> : null}
+          {continuous && footer ? <div className="w-full max-w-md pb-2">{footer}</div> : null}
 
-          <p className="text-[13px] text-[#c7ced6]">วางบาร์โค้ด GS1 หรือ QR ให้อยู่ในกรอบ</p>
+          {!continuous && <p className="text-[13px] text-[#c7ced6]">วางบาร์โค้ด GS1 หรือ QR ให้อยู่ในกรอบ</p>}
 
           {cameras.length > 1 && (
             <label className="w-full max-w-md">
@@ -502,10 +502,10 @@ export default function QRScanner({
 
   return (
     <div
-      className="fixed inset-0 bg-black z-[100] flex flex-col items-center justify-center p-4"
+      className={`fixed inset-0 bg-black z-[100] flex flex-col items-center p-4 ${continuous ? 'justify-start overflow-hidden' : 'justify-center'}`}
       onPointerDown={handlePointerDown}
     >
-      <div className={`w-full max-w-lg aspect-square bg-gray-900 rounded-3xl overflow-hidden relative shadow-2xl border-2 transition-all duration-300 ${defaultBorderClass}`}>
+      <div className={`w-full max-w-lg shrink-0 ${continuous ? 'h-[26dvh] min-h-[150px]' : 'aspect-square'} bg-gray-900 rounded-3xl overflow-hidden relative shadow-2xl border-2 transition-all duration-300 ${defaultBorderClass}`}>
         <div id={scannerId} className="w-full h-full" />
 
         {activeStatus === 'ok' && (
@@ -560,9 +560,9 @@ export default function QRScanner({
         </div>
       )}
 
-      {continuous && footer ? <div className="mt-3 w-full max-w-lg">{footer}</div> : null}
+      {continuous && footer ? <div className="mt-3 min-h-0 w-full max-w-lg flex-1 overflow-y-auto">{footer}</div> : null}
 
-      <div className="mt-8 flex flex-col items-center gap-4 w-full">
+      <div className={`flex flex-col items-center gap-4 w-full ${continuous ? 'mt-3 shrink-0' : 'mt-8'}`}>
         {cameras.length > 1 && (
           <label className="w-full max-w-lg text-white">
             <span className="mb-2 flex items-center gap-2 text-xs font-black uppercase tracking-widest text-white/60">
@@ -584,9 +584,11 @@ export default function QRScanner({
           </label>
         )}
 
-        <p className="text-white/60 text-sm font-medium animate-pulse">
-          วางบาร์โค้ดให้อยู่ภายในกรอบ
-        </p>
+        {!continuous && (
+          <p className="text-white/60 text-sm font-medium animate-pulse">
+            วางบาร์โค้ดให้อยู่ภายในกรอบ
+          </p>
+        )}
 
         <div className={continuous ? 'mt-2 flex w-full max-w-lg items-center gap-3' : 'flex gap-4'}>
           <button

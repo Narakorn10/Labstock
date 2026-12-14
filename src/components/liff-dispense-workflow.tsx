@@ -20,7 +20,7 @@ import {
 import PinInput from "@/components/mobile/pin-input";
 import FirstUseNotice from "@/components/first-use-notice";
 import QtyStepper from "@/components/mobile/qty-stepper";
-import ScanLastBar from "@/components/mobile/scan-last-bar";
+import ScanQueueList from "@/components/mobile/scan-queue-list";
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from "@/lib/api-client";
 import { findMatchingReagentWithV2 } from "@/lib/barcode-parser";
 import { reconcileCartWithLots } from "@/lib/dispense-lots";
@@ -92,7 +92,6 @@ export default function LiffDispenseWorkflow() {
   const [search, setSearch] = useState("");
   const [showResults, setShowResults] = useState(false);
   const [cart, setCart] = useState<MobileCartItem[]>([]);
-  const [scanHistory, setScanHistory] = useState<string[]>([]);
   const [lastScan, setLastScan] = useState<LastScan | null>(null);
   const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "warn" | "error"; msg: string } | null>(null);
@@ -266,7 +265,6 @@ export default function LiffDispenseWorkflow() {
     }
 
     commitCart(result.cart);
-    setScanHistory((current) => [...current, result.row.cartId]);
     setLastScan({
       cartId: result.row.cartId,
       name: result.row.name,
@@ -387,15 +385,12 @@ export default function LiffDispenseWorkflow() {
     );
   };
 
-  const undoLastScan = () => {
-    const cartId = scanHistory[scanHistory.length - 1];
-    if (!cartId) return;
-
+  // Drops one unit of a scanned row (the "−" button in the scan list).
+  const decrementScanRow = (cartId: string) => {
     const nextCart = undoScanUnit(cartRef.current, cartId);
     commitCart(nextCart);
-    setScanHistory((current) => current.slice(0, -1));
     if (!nextCart.some((item) => item.cartId === cartId)) {
-      setLastScan(null);
+      setLastScan((current) => (current?.cartId === cartId ? null : current));
     }
   };
 
@@ -510,7 +505,6 @@ export default function LiffDispenseWorkflow() {
           .filter((item) => item.qty > 0)
       );
       setLastScan(null);
-      setScanHistory([]);
       setApproverPin("");
       setPurpose("");
       setOtherPurpose(false);
@@ -528,7 +522,6 @@ export default function LiffDispenseWorkflow() {
   const validItems = cart.filter((item) => item.qty > 0);
   const totalUnits = validItems.reduce((total, item) => total + item.qty, 0);
   const activeStep = confirmOpen ? 3 : cart.length > 0 ? 2 : 1;
-  const lastScanQty = lastScan ? cart.find((item) => item.cartId === lastScan.cartId)?.qty ?? 0 : 0;
   const cartDoneLabel = formatDoneLabel(summarizeCart(cart));
 
   if (loading) {
@@ -695,7 +688,6 @@ export default function LiffDispenseWorkflow() {
                 type="button"
                 onClick={() => {
                   primeScanAudio();
-                  setScanHistory([]);
                   setLastScan(null);
                   void refreshLookupSilently();
                   setScanMode(true);
@@ -973,12 +965,11 @@ export default function LiffDispenseWorkflow() {
           title="เบิกจ่ายน้ำยา"
           continuous
           footer={
-            <ScanLastBar
-              item={lastScan}
-              qty={lastScanQty}
-              warnings={lastScan?.warnings ?? []}
-              canUndo={scanHistory.length > 0}
-              onUndo={undoLastScan}
+            <ScanQueueList
+              rows={cart.filter((item) => item.qty > 0)}
+              highlightCartId={lastScan?.cartId ?? null}
+              highlightWarnings={lastScan?.warnings ?? []}
+              onDecrement={decrementScanRow}
             />
           }
           doneLabel={cartDoneLabel}

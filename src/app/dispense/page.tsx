@@ -6,7 +6,7 @@ import { apiClient, BarcodePattern, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
 import QRScanner from '@/components/lazy-qr-scanner';
 import type { ScanOutcome } from '@/components/qr-scanner';
-import ScanLastBar from '@/components/mobile/scan-last-bar';
+import ScanQueueList from '@/components/mobile/scan-queue-list';
 import { reconcileCartWithLots } from '@/lib/dispense-lots';
 import {
   applyDispenseScan,
@@ -67,7 +67,6 @@ export default function DispensePage() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warn', msg: string } | null>(null);
   const [showResults, setShowResults] = useState(false);
-  const [scanHistory, setScanHistory] = useState<string[]>([]);
   const [lastScan, setLastScan] = useState<LastScan | null>(null);
   const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const cartIdRef = useRef(0);
@@ -231,7 +230,6 @@ export default function DispensePage() {
     }
 
     commitCart(result.cart);
-    setScanHistory((prev) => [...prev, result.row.cartId]);
     setLastScan({
       cartId: result.row.cartId,
       name: result.row.name,
@@ -343,16 +341,12 @@ export default function DispensePage() {
     }));
   };
 
-  const undoLastScan = () => {
-    const cartId = scanHistory[scanHistory.length - 1];
-    if (!cartId) return;
-
+  // Drops one unit of a scanned row (the "−" button in the scan list).
+  const decrementScanRow = (cartId: string) => {
     const nextCart = undoScanUnit(cartRef.current, cartId);
     commitCart(nextCart);
-    setScanHistory((prev) => prev.slice(0, -1));
-
     if (!nextCart.some((item) => item.cartId === cartId)) {
-      setLastScan(null);
+      setLastScan((current) => (current?.cartId === cartId ? null : current));
     }
   };
 
@@ -390,7 +384,6 @@ export default function DispensePage() {
           .filter((item): item is CartItem => item !== null)
       );
       setLastScan(null);
-      setScanHistory([]);
 
       setFeedback({ type: 'success', msg: 'บันทึกรายการเบิกจ่ายเรียบร้อยแล้ว' });
       await loadLookupData();
@@ -424,7 +417,6 @@ export default function DispensePage() {
   const openScanner = () => {
     // Must run inside the click gesture to unlock audio on iOS.
     primeScanAudio();
-    setScanHistory([]);
     setLastScan(null);
     setScanMode(true);
     void refreshAndReconcile();
@@ -449,7 +441,6 @@ export default function DispensePage() {
   }
 
   const totalQty = cart.reduce((sum, item) => sum + (item.qty > 0 ? item.qty : 0), 0);
-  const lastScanQty = lastScan ? cart.find((item) => item.cartId === lastScan.cartId)?.qty ?? 0 : 0;
   const fieldClass = 'min-h-[38px] w-full rounded-[10px] border border-line bg-white px-3 py-[7px] text-sm text-ink outline-none focus:border-gray-400 focus:ring-4 focus:ring-gray-400/10';
   const cellClass = 'border-b border-line px-3.5 py-3 align-middle text-sm';
   const headClass = 'bg-ground px-3.5 py-2.5 text-left text-[13px] font-medium text-gray-600';
@@ -666,12 +657,11 @@ export default function DispensePage() {
           onScan={handleContinuousScan}
           onClose={finishScanning}
           footer={
-            <ScanLastBar
-              item={lastScan}
-              qty={lastScanQty}
-              warnings={lastScan?.warnings ?? []}
-              canUndo={scanHistory.length > 0}
-              onUndo={undoLastScan}
+            <ScanQueueList
+              rows={cart.filter((item) => item.qty > 0)}
+              highlightCartId={lastScan?.cartId ?? null}
+              highlightWarnings={lastScan?.warnings ?? []}
+              onDecrement={decrementScanRow}
             />
           }
           doneLabel={formatDoneLabel(summarizeCart(cart))}
