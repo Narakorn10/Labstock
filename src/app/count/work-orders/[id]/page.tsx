@@ -1,12 +1,13 @@
 "use client";
 
 import { use, useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import CountRefillResult, { problemsFromError, problemsFromFailures, type RefillOutcome } from "@/components/count-refill-result";
 import { apiClient, type Lot } from "@/lib/api-client";
 
 type Allocation = { inventoryId: number; qty: number; lotNo?: string | null; createdAt?: string };
 type Item = { itemId: string; name: string; unit: string; weeklyTarget: number; countedQty: number; requiredQty: number; revision: number; isActive?: boolean; allocations?: Allocation[] };
-type Order = { id: number; ownerUsername: string; jobType: string; status: "OPEN" | "CONFIRMED" | "CANCELLED"; items: Item[] };
+type Order = { id: number; ownerUsername: string; jobType: string; status: "OPEN" | "CONFIRMED" | "CANCELLED"; expired?: boolean; items: Item[] };
 type Plan = { allocations: Array<{ itemId: string; inventoryId: number; qty: number }>; available: number; complete: boolean };
 
 const isDispensed = (item: Item) => (item.allocations?.length || 0) > 0;
@@ -34,7 +35,8 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
   })), [lots, order]);
 
   if (!order) return <p className="p-6">{message || "กำลังโหลด..."}</p>;
-  const editable = order.status === "OPEN";
+  const open = order.status === "OPEN";
+  const editable = open && !order.expired;
   const openItems = order.items.filter((item) => !isDispensed(item));
   const dispensedItems = order.items.filter(isDispensed);
   const pendingItems = order.items.filter(isPending);
@@ -75,13 +77,16 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
   };
 
   return <section className="mx-auto max-w-5xl space-y-5">
-    <div><h1 className="text-2xl font-black">ใบงาน: {order.jobType || "ทุกหน่วยงาน"}</h1><p className="text-sm text-gray-500">สถานะ {order.status} · Lot ที่แสดงเป็นยอดสดจากคลังกลาง</p></div>
+    <div><h1 className="text-2xl font-black">ใบงาน: {order.jobType || "ทุกหน่วยงาน"}</h1><p className="text-sm text-gray-500">สถานะ {order.expired ? "หมดรอบ" : order.status} · Lot ที่แสดงเป็นยอดสดจากคลังกลาง</p></div>
+    {order.expired && <p className="rounded-xl bg-amber-50 p-3 font-bold text-amber-800">ใบงานของสัปดาห์ก่อน ดูได้อย่างเดียว กรุณา<Link href="/count" className="underline underline-offset-4">นับใหม่</Link></p>}
     {message && <p className="rounded-xl bg-amber-50 p-3 font-bold text-amber-800">{message}</p>}
     <div className="space-y-3">{openItems.map((item) => <article key={item.itemId} className="rounded-2xl border bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-black">{item.name}</p><p className="text-xs text-gray-500">เป้าหมาย {item.weeklyTarget} {item.unit} · revision {item.revision}</p></div><label className="font-bold">นับได้ <input disabled={!editable || item.isActive === false} type="number" min="0" value={item.countedQty} onChange={(e) => setOrder({ ...order, items: order.items.map((x) => x.itemId === item.itemId ? { ...x, countedQty: Number(e.target.value), requiredQty: Math.max(Number(x.weeklyTarget) - Number(e.target.value), 0) } : x) })} className="ml-2 w-20 rounded border p-2 text-right" /></label>{renderStatus(item)}</div></article>)}</div>
-    {editable && <div className="flex flex-wrap gap-3">
+    {open && <div className="flex flex-wrap gap-3">
+      {editable && <>
       <button disabled={busy} onClick={() => apiClient.updateCountWorkOrder(id, openItems.filter((x) => x.isActive !== false).map((x) => ({ itemId: x.itemId, countedQty: Number(x.countedQty) }))).then(() => { setMessage("บันทึก revision แล้ว"); reload(); }).catch((e) => setMessage(e.response?.data?.error || "บันทึกไม่สำเร็จ"))} className="rounded-xl border px-5 py-3 font-bold disabled:opacity-50">บันทึกยอดแก้ไข</button>
       <button disabled={busy} onClick={handleConfirm} className="rounded-xl bg-ink px-5 py-3 font-bold text-white disabled:opacity-50">{busy ? "กำลังเบิก..." : pendingItems.length ? `ยืนยันเบิก ${completeCount} รายการที่ครบ (FEFO)` : "ปิดใบงาน"}</button>
       <button disabled={busy} onClick={() => reload().then(() => setMessage("โหลด Lot ล่าสุดแล้ว")).catch((e) => setMessage(e.response?.data?.error || "โหลดใบงานไม่สำเร็จ"))} className="rounded-xl border px-5 py-3 font-bold disabled:opacity-50">โหลด Lot ล่าสุด</button>
+      </>}
       <button disabled={busy} onClick={() => apiClient.cancelCountWorkOrder(id).then(() => { setMessage("ยกเลิกใบงานแล้ว"); reload(); })} className="rounded-xl border border-red-200 px-5 py-3 font-bold text-red-700 disabled:opacity-50">ยกเลิกใบงาน</button>
     </div>}
     {dispensedItems.length > 0 && <details className="rounded-2xl border bg-white p-4">

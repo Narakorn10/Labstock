@@ -160,10 +160,10 @@ describe("reading count work orders with a department scope", () => {
     const saved = await saveCountWorkOrder(ownerY, "Routine", [{ itemId: "MB-000001", countedQty: 4 }], ONE_B);
     await sql.db.exec(`INSERT INTO inventory (item_id, lot_no, quantity, received_on, department_id) VALUES ('MB-000001', 'LFOREIGN', 5, '2026-09-02', ${DEPT_A})`);
 
-    const lots = await getFreshLots(ownerY, saved.id, ONE_B) as Array<{ lotNo: string }>;
+    const lots = await getFreshLots(ownerY, saved.id!, ONE_B) as Array<{ lotNo: string }>;
 
     expect(lots.map((lot) => lot.lotNo)).toEqual(["LB1"]);
-    expect(await getFreshLots(ownerY, saved.id, ONE_A)).toBeNull();
+    expect(await getFreshLots(ownerY, saved.id!, ONE_A)).toBeNull();
   });
 });
 
@@ -171,18 +171,18 @@ describe("cancelCountWorkOrder with a department scope", () => {
   it("cancels an own order, but not one of another department", async () => {
     const saved = await saveCountWorkOrder(ownerY, "Routine", [{ itemId: "MB-000001", countedQty: 4 }], ONE_B);
 
-    const error = await catchError(cancelCountWorkOrder(ownerY, saved.id, ONE_A));
+    const error = await catchError(cancelCountWorkOrder(ownerY, saved.id!, ONE_A));
     expect((error as AppError).code).toBe("COUNT_ORDER_NOT_FOUND");
     expect(await rows("SELECT status FROM count_work_orders")).toEqual([{ status: "OPEN" }]);
 
-    await cancelCountWorkOrder(ownerY, saved.id, ONE_B);
+    await cancelCountWorkOrder(ownerY, saved.id!, ONE_B);
     expect(await rows("SELECT status FROM count_work_orders")).toEqual([{ status: "CANCELLED" }]);
   });
 
   it("rejects mode all before any SQL", async () => {
     const saved = await saveCountWorkOrder(ownerY, "Routine", [{ itemId: "MB-000001", countedQty: 4 }], ONE_B);
 
-    const error = await catchError(cancelCountWorkOrder(ownerY, saved.id, ALL));
+    const error = await catchError(cancelCountWorkOrder(ownerY, saved.id!, ALL));
 
     expect((error as DepartmentScopeError).code).toBe("DEPARTMENT_READ_ONLY");
     expect(await rows("SELECT status FROM count_work_orders")).toEqual([{ status: "OPEN" }]);
@@ -191,7 +191,9 @@ describe("cancelCountWorkOrder with a department scope", () => {
 
 describe("confirmCountWorkOrder with a department scope", () => {
   async function openOrder() {
-    return saveCountWorkOrder(ownerY, "Routine", [{ itemId: "MB-000001", countedQty: 4 }], ONE_B);
+    const saved = await saveCountWorkOrder(ownerY, "Routine", [{ itemId: "MB-000001", countedQty: 4 }], ONE_B);
+    if (saved.id === null) throw new Error("expected an order to be created");
+    return { ...saved, id: saved.id };
   }
 
   it("dispenses from the department's lot and writes the department on the log", async () => {

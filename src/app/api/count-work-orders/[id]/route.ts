@@ -33,9 +33,12 @@ export const PATCH = trackRoute<{ params: Promise<{ id: string }> }>({ action: "
     const scope = await getDepartmentScope(user);
     const existing = await getCountWorkOrder(user, id, scope);
     if (!existing || existing.ownerUsername.toLowerCase() !== user.username.toLowerCase() || existing.status !== "OPEN") return apiError("FORBIDDEN", { requestId: ctx.requestId, message: "แก้ไขได้เฉพาะเจ้าของใบงานที่ยังเปิดอยู่" });
+    // Checked before saving: saving would close the old order and open another one.
+    if (existing.expired) return apiError("COUNT_ORDER_EXPIRED", { requestId: ctx.requestId });
     const body = await request.json() as { items?: Array<{ itemId?: unknown; countedQty?: unknown }> };
     ctx.details = { workOrderId: id, count: (body.items || []).length, items: body.items };
     const result = await saveCountWorkOrder(user, String(existing.jobType || ""), (body.items || []).map((item) => ({ itemId: String(item.itemId || ""), countedQty: Number(item.countedQty) })), scope);
+    if (result.id === null) return apiError("COUNT_NOTHING_TO_DISPENSE", { requestId: ctx.requestId, message: "ทุกรายการในใบงานนี้เบิกไปแล้วในรอบสัปดาห์นี้ ยกเลิกใบงานนี้ได้" });
     if (result.id !== id) return apiError("STOCK_CHANGED", { requestId: ctx.requestId, message: "ใบงานมีการเปลี่ยนแปลงระหว่างบันทึก" });
     return NextResponse.json(result);
   } catch (error) { return ctx.fail(error); }

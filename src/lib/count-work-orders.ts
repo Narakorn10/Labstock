@@ -44,6 +44,7 @@ export async function listCountWorkOrders(user: AuthenticatedUser, scope: Depart
   return sql`
     SELECT w.id, w.owner_username AS "ownerUsername", w.job_type AS "jobType", w.status,
            w.created_at AS "createdAt", w.updated_at AS "updatedAt", w.confirmed_at AS "confirmedAt",
+           (w.status = 'OPEN' AND w.updated_at < ${WEEK_START}) AS expired,
            COUNT(i.id)::int AS "itemCount"
     FROM count_work_orders w
     LEFT JOIN count_work_order_items i ON i.work_order_id = w.id
@@ -102,25 +103,30 @@ export async function saveCountWorkOrder(user: AuthenticatedUser, jobType: strin
     )
     SELECT COUNT(*)::int AS closed FROM closed
   `, sql`
-    WITH order_row AS (
+    WITH input_items AS (
+      SELECT TRIM(entry->>'itemId') AS item_id, (entry->>'countedQty')::NUMERIC AS counted_qty
+      FROM JSONB_ARRAY_ELEMENTS(${payload}::jsonb) entry
+    ), already_dispensed AS (
+      -- Items this owner already refilled THIS WEEK for this job type, from any of their orders (open or closed): they keep
+      -- their result, and recounting them must neither re-open a refill nor create an order that can never be dispensed.
+      SELECT DISTINCT ON (LOWER(ei.item_id)) ei.item_id, w.id AS work_order_id, a.created_at AS refilled_at
+      FROM count_work_orders w
+      JOIN count_work_order_items ei ON ei.work_order_id = w.id
+      JOIN input_items x ON LOWER(x.item_id) = LOWER(ei.item_id)
+      JOIN count_work_order_allocations a ON a.work_order_item_id = ei.id AND a.created_at >= ${WEEK_START}
+      WHERE LOWER(w.owner_username) = LOWER(${user.username}) AND w.job_type = ${safeJobType} AND ${deptWhereWrite(scope, "w")}
+      ORDER BY LOWER(ei.item_id), a.created_at DESC
+    ), order_row AS (
       INSERT INTO count_work_orders (owner_username, job_type${dept.column})
-      VALUES (${user.username}, ${safeJobType}${dept.value})
+      SELECT ${user.username}, ${safeJobType}${dept.value}
+      -- Only when something is left to count: if every item was already refilled this week no order is opened.
+      WHERE EXISTS (SELECT 1 FROM input_items x WHERE NOT EXISTS (SELECT 1 FROM already_dispensed d WHERE LOWER(d.item_id) = LOWER(x.item_id)))
       ON CONFLICT (LOWER(owner_username), job_type) WHERE status = 'OPEN'
       DO UPDATE SET updated_at = NOW()
       -- Qualified on purpose: EXCLUDED is also in scope here, so a bare department_id would be ambiguous.
       -- An OPEN order of another department (same owner and job type) is left alone: RETURNING is empty and the save fails below.
       WHERE ${deptWhereWrite(scope, "count_work_orders")}
       RETURNING id
-    ), input_items AS (
-      SELECT TRIM(entry->>'itemId') AS item_id, (entry->>'countedQty')::NUMERIC AS counted_qty
-      FROM JSONB_ARRAY_ELEMENTS(${payload}::jsonb) entry
-    ), already_dispensed AS (
-      -- Items already refilled from this open order THIS WEEK keep their result; recounting them must not re-open a refill.
-      SELECT ei.item_id, o.id AS work_order_id, MAX(a.created_at) AS refilled_at FROM order_row o
-      JOIN count_work_order_items ei ON ei.work_order_id = o.id
-      JOIN input_items x ON LOWER(x.item_id) = LOWER(ei.item_id)
-      JOIN count_work_order_allocations a ON a.work_order_item_id = ei.id AND a.created_at >= ${WEEK_START}
-      GROUP BY ei.item_id, o.id
     ), saved AS (
       INSERT INTO count_work_order_items (work_order_id, item_id, name, unit, weekly_target, counted_qty, required_qty, revision)
       SELECT o.id, m.item_id, m.name, m.unit, COALESCE(m.weekly_target, 0), x.counted_qty,
@@ -142,18 +148,19 @@ export async function saveCountWorkOrder(user: AuthenticatedUser, jobType: strin
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('itemId', item_id, 'workOrderId', work_order_id, 'refilledAt', refilled_at)), '[]'::jsonb) FROM already_dispensed) AS "alreadyDispensed"
     FROM saved
   `]);
-  const result = resultRows[0] as { id: number; savedCount: number; alreadyDispensed: AlreadyRefilled[] } | undefined;
+  const result = resultRows[0] as { id: number | null; savedCount: number; alreadyDispensed: AlreadyRefilled[] } | undefined;
   const alreadyDispensedDetails = (result?.alreadyDispensed || []).map((entry) => ({ ...entry, workOrderId: Number(entry.workOrderId) }));
   const alreadyDispensed = alreadyDispensedDetails.map((entry) => entry.itemId);
   if (Number(result?.savedCount || 0) + alreadyDispensed.length !== normalized.length) throw new AppError("VALIDATION_FAILED", { message: "ไม่พบรายการหรือรายการไม่ตรงกับหน่วยงานของใบงาน", detail: "ไม่พบรายการหรือรายการไม่ตรงกับหน่วยงานของใบงาน" });
-  return { id: Number(result!.id), savedCount: Number(result!.savedCount), alreadyDispensed, alreadyDispensedDetails };
+  return { id: result?.id == null ? null : Number(result.id), savedCount: Number(result!.savedCount), alreadyDispensed, alreadyDispensedDetails };
 }
 
 export async function getCountWorkOrder(user: AuthenticatedUser, id: number, scope: DepartmentScope) {
   assertLabUser(user);
   const isReviewer = user.role === "Admin" || user.role === "Manager";
   const orders = await sql`
-    SELECT id, owner_username AS "ownerUsername", job_type AS "jobType", status, created_at AS "createdAt", updated_at AS "updatedAt"
+    SELECT id, owner_username AS "ownerUsername", job_type AS "jobType", status, created_at AS "createdAt", updated_at AS "updatedAt",
+      (status = 'OPEN' AND updated_at < ${WEEK_START}) AS expired
     FROM count_work_orders WHERE id = ${id} AND (${isReviewer} OR LOWER(owner_username) = LOWER(${user.username}))${andDept(scope)} LIMIT 1
   `;
   if (!orders[0]) return null;
@@ -164,7 +171,7 @@ export async function getCountWorkOrder(user: AuthenticatedUser, id: number, sco
         FROM count_work_order_allocations a LEFT JOIN inventory inv ON inv.id = a.inventory_id WHERE a.work_order_item_id = i.id), '[]'::jsonb) AS allocations
     FROM count_work_order_items i WHERE i.work_order_id = ${id} ORDER BY i.item_id
   `;
-  return { ...(orders[0] as { id: number; ownerUsername: string; jobType: string; status: CountWorkOrderStatus }), items };
+  return { ...(orders[0] as { id: number; ownerUsername: string; jobType: string; status: CountWorkOrderStatus; expired: boolean }), items };
 }
 
 export async function cancelCountWorkOrder(user: AuthenticatedUser, id: number, scope: DepartmentScope) {
@@ -213,7 +220,8 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
   // "already refilled this week" check below sees the other account's refill instead of racing with it.
   const [, resultRows] = await sql.transaction([sql`SELECT pg_advisory_xact_lock(HASHTEXT(${`count-refill:${writeDepartmentId(scope) ?? 0}`}))`, sql`
     WITH locked_order AS (
-      SELECT id, job_type FROM count_work_orders WHERE id = ${id} AND status = 'OPEN' AND LOWER(owner_username) = LOWER(${user.username})${andDeptWrite(scope)} FOR UPDATE
+      -- An order from an earlier week is read-only: its counts are stale and dispensing it would use up this week's refill.
+      SELECT id, job_type FROM count_work_orders WHERE id = ${id} AND status = 'OPEN' AND updated_at >= ${WEEK_START} AND LOWER(owner_username) = LOWER(${user.username})${andDeptWrite(scope)} FOR UPDATE
     ), requested AS (
       SELECT LOWER(TRIM(entry->>'itemId')) AS item_key, TRIM(entry->>'itemId') AS raw_item_id,
         (entry->>'inventoryId')::BIGINT AS inventory_id, (entry->>'qty')::NUMERIC AS qty
@@ -296,6 +304,13 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('itemId', item_id, 'name', name, 'requiredQty', required_qty)), '[]'::jsonb) FROM remaining) AS "remaining"
   `]);
   const result = resultRows[0] as { owned: number; closed: number; dispensed: ConfirmResult["dispensed"]; failed: ConfirmFailure[]; remaining: ConfirmRemaining[] } | undefined;
+  if (!result?.owned) {
+    const stale = await sql`
+      SELECT 1 FROM count_work_orders WHERE id = ${id} AND status = 'OPEN' AND updated_at < ${WEEK_START}
+        AND LOWER(owner_username) = LOWER(${user.username})${andDeptWrite(scope)}
+    `;
+    if (stale[0]) throw new AppError("COUNT_ORDER_EXPIRED", { detail: `COUNT_ORDER_EXPIRED: ${id}` });
+  }
   if (!result?.owned) throw new AppError("COUNT_ORDER_NOT_FOUND", { message: "ไม่พบใบงานที่เปิดอยู่หรือคุณไม่ใช่ผู้สร้าง", detail: "ไม่พบใบงานที่เปิดอยู่หรือคุณไม่ใช่ผู้สร้าง" });
   const dispensed = result.dispensed.map((item) => ({ ...item, qty: Number(item.qty) }));
   const failed = result.failed.map((item) => ({
