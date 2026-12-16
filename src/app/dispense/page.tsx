@@ -5,9 +5,23 @@ import { useAuth } from '@/components/auth-provider';
 import { apiClient, BarcodePattern, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
 import QRScanner from '@/components/lazy-qr-scanner';
+import type { ScanOutcome } from '@/components/qr-scanner';
+import ScanQueueList from '@/components/mobile/scan-queue-list';
+import { reconcileCartWithLots } from '@/lib/dispense-lots';
+import {
+  applyDispenseScan,
+  formatDoneLabel,
+  summarizeCart,
+  todayInBangkok,
+  undoScanUnit,
+} from '@/lib/dispense-scan';
+import FirstUseNotice from '@/components/first-use-notice';
+import { formatFirstUseNotice } from '@/lib/new-lot-notice';
+import { primeScanAudio } from '@/lib/scan-audio';
 import { ErrorNotice } from '@/components/error-notice';
 import { parseApiError, type ApiErrorInfo } from '@/lib/api-errors-client';
 import {
+  AlertTriangle,
   Camera,
   Trash2,
   Loader2,
@@ -29,6 +43,15 @@ interface CartItem {
   availableLots: Lot[];
 }
 
+interface LastScan {
+  cartId: string;
+  name: string;
+  lotNo: string;
+  expDate: string;
+  unit: string;
+  warnings: string[];
+}
+
 export default function DispensePage() {
   const { user, loading: authLoading } = useAuth();
   const [reagents, setReagents] = useState<Reagent[]>([]);
@@ -42,9 +65,13 @@ export default function DispensePage() {
   const [search, setSearch] = useState('');
   const [vendorFilter, setVendorFilter] = useState('ALL');
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error', msg: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warn', msg: string } | null>(null);
   const [showResults, setShowResults] = useState(false);
+  const [lastScan, setLastScan] = useState<LastScan | null>(null);
+  const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const cartIdRef = useRef(0);
+  const cartRef = useRef<CartItem[]>([]);
+  const submittingRef = useRef(false);
 
   const formatThaiDate = (value?: string) => {
     if (!value) return '-';
@@ -66,6 +93,12 @@ export default function DispensePage() {
     return `${itemId}-${cartIdRef.current}`;
   };
 
+  // Keep the ref in sync so scan handlers always work with the latest cart.
+  const commitCart = (next: CartItem[]) => {
+    cartRef.current = next;
+    setCart(next);
+  };
+
   const loadLookupData = async () => {
     setLoading(true);
     setLoadError(null);
@@ -82,6 +115,23 @@ export default function DispensePage() {
       setLoadError(parseApiError(err, 'โหลดข้อมูลสำหรับค้นหาไม่สำเร็จ'));
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Silent refresh used before/after scanning; never touches loading or loadError.
+  const refreshLookupSilently = async (): Promise<Reagent[] | null> => {
+    try {
+      const [reagentsData, runtimeData] = await Promise.all([
+        apiClient.getDashboard(),
+        apiClient.getBarcodeRuntimePatterns()
+      ]);
+      setReagents(reagentsData);
+      setPatterns(runtimeData.patterns);
+      setV2Patterns(runtimeData.v2Patterns);
+      return reagentsData;
+    } catch (err: unknown) {
+      console.warn(err);
+      return null;
     }
   };
 
@@ -133,67 +183,66 @@ export default function DispensePage() {
   }, [authLoading, user]);
 
   const addToCart = (match: Reagent, lotOverride?: string) => {
-    if (match.lots.length === 0) {
-      setFeedback({ type: 'error', msg: `ไม่พบสต๊อกสำหรับ ${match.name}` });
-      return;
-    }
-
-    const sortedLots = [...match.lots].sort((a, b) => new Date(a.expDate).getTime() - new Date(b.expDate).getTime());
-    // Adding the same reagent again (typed by name) fills the earliest-expiring lot first;
-    // only when that cart row has reached the lot's stock does the next lot get a new row.
-    const qtyInCart = (inventoryId: number) => cart.find((item) => item.inventoryId === inventoryId)?.qty ?? 0;
-    let selectedLot = sortedLots.find((lot) => qtyInCart(lot.inventoryId) < lot.qty) ?? sortedLots[0];
-
-    if (lotOverride) {
-      const exactLot = sortedLots.find(l => l.lotNo.toLowerCase() === lotOverride.toLowerCase());
-      if (exactLot) selectedLot = exactLot;
-    }
-
-    const newItem: CartItem = {
-      cartId: createCartId(match.itemId),
-      inventoryId: selectedLot.inventoryId,
-      itemId: match.itemId,
-      name: match.name,
-      lotNo: selectedLot.lotNo,
-      expDate: selectedLot.expDate,
-      receivedOn: selectedLot.receivedOn,
-      qty: 1,
-      unit: match.unit,
-      maxQty: selectedLot.qty,
-      availableLots: sortedLots
-    };
-
-    setCart(prev => {
-      const existing = prev.find(i => i.inventoryId === newItem.inventoryId);
-      if (existing) {
-        const updatedQty = Math.min(existing.qty + 1, existing.maxQty);
-        return prev.map(i => i === existing ? { ...i, qty: updatedQty } : i);
-      }
-      return [newItem, ...prev];
+    const result = applyDispenseScan({
+      cart: cartRef.current,
+      match,
+      ...(lotOverride !== undefined ? { lotOverride } : {}),
+      today: todayInBangkok(new Date()),
+      createCartId,
     });
 
-    setSearch('');
-    setShowResults(false);
-    setFeedback({ type: 'success', msg: `เพิ่ม ${match.name} (ล็อต ${selectedLot.lotNo}) ลงตะกร้าแล้ว` });
-  };
-
-  const handleScan = (decodedText: string) => {
-    const { data, match, lookupValues } = findMatchingReagentWithV2(decodedText, patterns, v2Patterns, reagents, v2Patterns.length > 0);
-    if (!data) {
-      setFeedback({ type: 'error', msg: 'ไม่สามารถอ่าน QR/Barcode นี้ได้ กรุณาลองใหม่' });
-      setScanMode(false);
+    if (!result.ok) {
+      setFeedback({ type: 'error', msg: result.text });
       return;
     }
 
-    if (match) {
-      addToCart(match, data.lot === 'NEED_MANUAL_INPUT' ? undefined : data.lot);
-      setScanMode(false);
-    } else {
+    commitCart(result.cart);
+    setSearch('');
+    setShowResults(false);
+    setFeedback({ type: 'success', msg: `เพิ่ม ${result.row.name} (ล็อต ${result.row.lotNo}) ลงตะกร้าแล้ว` });
+    if (result.warnings.length > 0) {
+      setFeedback({ type: 'warn', msg: result.warnings.map((warning) => warning.text).join(' · ') });
+    }
+  };
+
+  const handleContinuousScan = (decodedText: string): ScanOutcome => {
+    const { data, match, lookupValues } = findMatchingReagentWithV2(decodedText, patterns, v2Patterns, reagents, v2Patterns.length > 0);
+    if (!data) {
+      return { status: 'error', message: 'ไม่สามารถอ่าน QR/Barcode นี้ได้ กรุณาลองใหม่' };
+    }
+
+    if (!match) {
       const parsedId = data.gtin || data.rawString || '-';
       const parsedLot = data.lot === 'NEED_MANUAL_INPUT' ? '-' : data.lot;
-      setFeedback({ type: 'error', msg: `ไม่พบข้อมูลในระบบ | รหัส: ${parsedId} | ล็อต: ${parsedLot} | คำค้น: ${lookupValues.join(', ') || '-'}` });
-      setScanMode(false);
+      return { status: 'error', message: `ไม่พบข้อมูลในระบบ | รหัส: ${parsedId} | ล็อต: ${parsedLot} | คำค้น: ${lookupValues.join(', ') || '-'}` };
     }
+
+    const result = applyDispenseScan({
+      cart: cartRef.current,
+      match,
+      lotOverride: data.lot === 'NEED_MANUAL_INPUT' ? undefined : data.lot,
+      today: todayInBangkok(new Date()),
+      createCartId,
+    });
+
+    if (!result.ok) {
+      return { status: 'error', message: result.text };
+    }
+
+    commitCart(result.cart);
+    setLastScan({
+      cartId: result.row.cartId,
+      name: result.row.name,
+      lotNo: result.row.lotNo,
+      expDate: result.row.expDate,
+      unit: result.row.unit,
+      warnings: result.warnings.map((warning) => warning.text),
+    });
+
+    return {
+      status: result.warnings.length > 0 ? 'warn' : 'ok',
+      message: result.warnings[0]?.text,
+    };
   };
 
   const filteredResults = useMemo(() => {
@@ -216,18 +265,31 @@ export default function DispensePage() {
     e.preventDefault();
     if (filteredResults.length === 1) {
       addToCart(filteredResults[0]);
-    } else {
-      handleScan(search);
+      return;
     }
+
+    const outcome = handleContinuousScan(search);
+    if (outcome.status === 'error') {
+      setFeedback({ type: 'error', msg: outcome.message ?? 'ไม่สามารถอ่าน QR/Barcode นี้ได้ กรุณาลองใหม่' });
+      return;
+    }
+
+    setSearch('');
+    setShowResults(false);
+    if (outcome.status === 'warn') {
+      setFeedback({ type: 'warn', msg: outcome.message ?? 'เพิ่มรายการลงตะกร้าแล้ว' });
+      return;
+    }
+    setFeedback({ type: 'success', msg: outcome.message ?? 'เพิ่มรายการลงตะกร้าแล้ว' });
   };
 
   const removeFromCart = (cartId: string) => {
-    setCart(prev => prev.filter(item => item.cartId !== cartId));
+    commitCart(cartRef.current.filter(item => item.cartId !== cartId));
   };
 
   const updateQty = (cartId: string, newQty: string) => {
     const val = parseInt(newQty) || 0;
-    setCart(prev => prev.map((item) => {
+    commitCart(cartRef.current.map((item) => {
       if (item.cartId === cartId) {
         const finalQty = Math.min(val, item.maxQty);
         return { ...item, qty: finalQty };
@@ -237,20 +299,21 @@ export default function DispensePage() {
   };
 
   const updateLotSelection = (cartId: string, selectedInventoryId: string) => {
-    setCart(prev => {
-      const currentItem = prev.find(item => item.cartId === cartId);
-      if (!currentItem) return prev;
+    const prev = cartRef.current;
+    const currentItem = prev.find(item => item.cartId === cartId);
+    if (!currentItem) return;
 
-      const selectedLot = currentItem.availableLots.find(lot => String(lot.inventoryId) === selectedInventoryId);
-      if (!selectedLot) return prev;
+    const selectedLot = currentItem.availableLots.find(lot => String(lot.inventoryId) === selectedInventoryId);
+    if (!selectedLot) return;
 
-      const duplicateItem = prev.find(item =>
-        item.cartId !== cartId &&
-        item.inventoryId === selectedLot.inventoryId
-      );
+    const duplicateItem = prev.find(item =>
+      item.cartId !== cartId &&
+      item.inventoryId === selectedLot.inventoryId
+    );
 
-      if (duplicateItem) {
-        return prev
+    if (duplicateItem) {
+      commitCart(
+        prev
           .filter(item => item.cartId !== cartId)
           .map(item => item.cartId === duplicateItem.cartId
             ? {
@@ -258,47 +321,110 @@ export default function DispensePage() {
                 qty: Math.min(item.qty + currentItem.qty, item.maxQty)
               }
             : item
-          );
-      }
-
-      return prev.map(item => {
-        if (item.cartId !== cartId) return item;
-
-        return {
-          ...item,
-          inventoryId: selectedLot.inventoryId,
-          lotNo: selectedLot.lotNo,
-          expDate: selectedLot.expDate,
-          receivedOn: selectedLot.receivedOn,
-          maxQty: selectedLot.qty,
-          qty: Math.min(item.qty, selectedLot.qty)
-        };
-      });
-    });
-  };
-
-  const handleSubmit = async () => {
-    // Filter out items with 0 or negative quantity
-    const validItems = cart.filter(item => item.qty > 0);
-    
-    if (validItems.length === 0) {
-      setFeedback({ type: 'error', msg: 'กรุณาระบุจำนวนที่ต้องการเบิก (ต้องมากกว่า 0)' });
+          )
+      );
       return;
     }
 
-    setSubmitting(true);
-    setSubmitError(null);
+    commitCart(prev.map(item => {
+      if (item.cartId !== cartId) return item;
+
+      return {
+        ...item,
+        inventoryId: selectedLot.inventoryId,
+        lotNo: selectedLot.lotNo,
+        expDate: selectedLot.expDate,
+        receivedOn: selectedLot.receivedOn,
+        maxQty: selectedLot.qty,
+        qty: Math.min(item.qty, selectedLot.qty)
+      };
+    }));
+  };
+
+  // Drops one unit of a scanned row (the "−" button in the scan list).
+  const decrementScanRow = (cartId: string) => {
+    const nextCart = undoScanUnit(cartRef.current, cartId);
+    commitCart(nextCart);
+    if (!nextCart.some((item) => item.cartId === cartId)) {
+      setLastScan((current) => (current?.cartId === cartId ? null : current));
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (submittingRef.current) {
+      return;
+    }
+    submittingRef.current = true;
+
+    // Snapshot the quantities being sent so rows added during the request survive.
+    const validItems = cartRef.current.filter(item => item.qty > 0);
+    const submittedQty = new Map(validItems.map((item) => [item.cartId, item.qty] as const));
+
     try {
-      await apiClient.dispenseBatch(validItems);
+      if (validItems.length === 0) {
+        setFeedback({ type: 'error', msg: 'กรุณาระบุจำนวนที่ต้องการเบิก (ต้องมากกว่า 0)' });
+        return;
+      }
+
+      setSubmitting(true);
+      setSubmitError(null);
+      const dispenseResult = await apiClient.dispenseBatch(validItems);
+      setFirstUseNotice(formatFirstUseNotice(dispenseResult.firstUseLots ?? []));
+
+      commitCart(
+        cartRef.current
+          .map((item) => {
+            const sent = submittedQty.get(item.cartId);
+            if (sent === undefined) {
+              return item;
+            }
+            const remaining = item.qty - sent;
+            return remaining > 0 ? { ...item, qty: remaining } : null;
+          })
+          .filter((item): item is CartItem => item !== null)
+      );
+      setLastScan(null);
+
       setFeedback({ type: 'success', msg: 'บันทึกรายการเบิกจ่ายเรียบร้อยแล้ว' });
-      setCart([]);
       await loadLookupData();
     } catch (err: unknown) {
       setFeedback(null);
       setSubmitError(parseApiError(err, 'บันทึกรายการไม่สำเร็จ'));
     } finally {
       setSubmitting(false);
+      submittingRef.current = false;
     }
+  };
+
+  // Reload stock without a page spinner, then re-check queued rows against it (caps shrink, emptied lots drop to 0).
+  const refreshAndReconcile = async () => {
+    const freshReagents = await refreshLookupSilently();
+    if (!freshReagents) return;
+
+    const lotsByItem = new Map<string, Lot[]>(
+      freshReagents.map((reagent) => [reagent.itemId, reagent.lots] as const)
+    );
+    const { cart: reconciledCart, notes } = reconcileCartWithLots(cartRef.current, lotsByItem);
+
+    if (reconciledCart.some((row, index) => row !== cartRef.current[index])) {
+      commitCart(reconciledCart);
+    }
+    if (notes.length > 0) {
+      setFeedback({ type: 'warn', msg: notes.join(' · ') });
+    }
+  };
+
+  const openScanner = () => {
+    // Must run inside the click gesture to unlock audio on iOS.
+    primeScanAudio();
+    setLastScan(null);
+    setScanMode(true);
+    void refreshAndReconcile();
+  };
+
+  const finishScanning = () => {
+    setScanMode(false);
+    void refreshAndReconcile();
   };
 
   if (authLoading || (user && loading)) {
@@ -342,7 +468,7 @@ export default function DispensePage() {
           <h2 id="dispense-scan-heading" className="text-lg font-medium">สแกน / ค้นหา</h2>
           <button
             type="button"
-            onClick={() => setScanMode(true)}
+            onClick={openScanner}
             className="inline-flex items-center justify-center gap-2 rounded-[10px] border border-ink bg-ink px-[18px] py-4 text-base font-medium text-white transition hover:bg-black active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-800"
           >
             <Camera size={20} />
@@ -408,8 +534,13 @@ export default function DispensePage() {
           </form>
 
           {/* Feedback */}
+          {firstUseNotice && <FirstUseNotice message={firstUseNotice} onDismiss={() => setFirstUseNotice(null)} />}
+
           {feedback && (
-            <div role="status" className={`flex items-start gap-3 rounded-xl px-3.5 py-3 text-sm font-medium ${feedback.type === 'success' ? 'bg-ok-bg text-ok' : 'bg-crit-bg text-crit'}`}>
+            <div role="status" className={`flex items-start gap-3 rounded-xl px-3.5 py-3 text-sm font-medium ${feedback.type === 'success' ? 'bg-ok-bg text-ok' : feedback.type === 'warn' ? 'border border-warn/25 bg-warn-bg text-warn' : 'bg-crit-bg text-crit'}`}>
+              {feedback.type === 'warn' && (
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+              )}
               <span className="flex-1">{feedback.msg}</span>
               <button type="button" onClick={() => setFeedback(null)} aria-label="ปิดข้อความ" className="opacity-70 hover:opacity-100"><X size={16} /></button>
             </div>
@@ -522,8 +653,18 @@ export default function DispensePage() {
 
       {scanMode && (
         <QRScanner
-          onScan={handleScan}
-          onClose={() => setScanMode(false)}
+          continuous
+          onScan={handleContinuousScan}
+          onClose={finishScanning}
+          footer={
+            <ScanQueueList
+              rows={cart.filter((item) => item.qty > 0)}
+              highlightCartId={lastScan?.cartId ?? null}
+              highlightWarnings={lastScan?.warnings ?? []}
+              onDecrement={decrementScanRow}
+            />
+          }
+          doneLabel={formatDoneLabel(summarizeCart(cart))}
         />
       )}
     </div>

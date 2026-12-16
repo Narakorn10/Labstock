@@ -5,15 +5,23 @@ import Link from 'next/link';
 import Modal from '@/components/modal';
 import QtyStepper from '@/components/mobile/qty-stepper';
 import ScanResultSheet, { LastAddedItem } from '@/components/mobile/scan-result-sheet';
+import FirstUseNotice from '@/components/first-use-notice';
+import { formatFirstUseNotice, type NewLotNotice } from '@/lib/new-lot-notice';
+import ScanQueueList from '@/components/mobile/scan-queue-list';
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
+import { applyDispenseScan, formatDoneLabel, summarizeCart, todayInBangkok, undoScanUnit } from '@/lib/dispense-scan';
+import { reconcileCartWithLots } from '@/lib/dispense-lots';
+import { primeScanAudio } from '@/lib/scan-audio';
 import { formatThaiDate } from '@/lib/thai-date';
 import QRScanner from '@/components/lazy-qr-scanner';
+import type { ScanOutcome } from '@/components/qr-scanner';
 import {
   ArrowLeft,
   Camera,
   CheckCircle,
   HandHelping,
+  Info,
   Loader2,
   PackagePlus,
   Search,
@@ -51,6 +59,15 @@ interface MobileLookupResponse {
   v2Patterns: BarcodePatternV2Runtime[];
 }
 
+interface LastScanItem {
+  cartId: string;
+  name: string;
+  lotNo: string;
+  expDate: string;
+  unit: string;
+  warnings: string[];
+}
+
 const createCartId = (itemId: string) => `${itemId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const fieldClass =
@@ -66,8 +83,10 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const [scanMode, setScanMode] = useState(false);
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<MobileCartItem[]>([]);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warn'; msg: string } | null>(null);
   const [lastAdded, setLastAdded] = useState<LastAddedItem | null>(null);
+  const [lastScan, setLastScan] = useState<LastScanItem | null>(null);
+  const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
   const [showResults, setShowResults] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [approverUsername, setApproverUsername] = useState('');
@@ -75,12 +94,20 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const [confirmError, setConfirmError] = useState('');
   // Latest cart for the add helpers, which run from a memoised scan callback and must not re-create it.
   const cartRef = useRef<MobileCartItem[]>([]);
+  // Guards against double-tapping submit while the request is in flight.
+  const submittingRef = useRef(false);
 
   const isReceive = mode === 'receive';
 
-  useEffect(() => {
-    cartRef.current = cart;
-  }, [cart]);
+  // Single write path for the cart: the ref is updated synchronously so back-to-back scans never read a stale cart.
+  const commitCart = useCallback((next: MobileCartItem[]) => {
+    cartRef.current = next;
+    setCart(next);
+  }, []);
+
+  const updateCart = useCallback((update: (prev: MobileCartItem[]) => MobileCartItem[]) => {
+    commitCart(update(cartRef.current));
+  }, [commitCart]);
 
   const loadLookupData = useCallback(async () => {
     setLoading(true);
@@ -113,6 +140,48 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
     void Promise.resolve().then(loadLookupData);
   }, [loadLookupData]);
 
+  // Refresh stock data in the background without touching the page-level loading/error state.
+  const refreshLookupSilently = useCallback(async (): Promise<Reagent[] | null> => {
+    try {
+      const response = await fetch('/api/mobile/lookup');
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return null;
+      }
+      const data = await response.json() as MobileLookupResponse & { error?: string };
+
+      if (!response.ok) {
+        throw new Error(data.error || 'ไม่สามารถโหลดข้อมูลหน้า mobile ได้');
+      }
+
+      setReagents(data.reagents);
+      setPatterns(data.patterns);
+      setV2Patterns(data.v2Patterns || []);
+      return data.reagents;
+    } catch (err: unknown) {
+      console.warn(err);
+      return null;
+    }
+  }, []);
+
+  // Reload stock without a page spinner, then re-check queued rows against it (caps shrink, emptied lots drop to 0).
+  const refreshAndReconcile = useCallback(async () => {
+    const fresh = await refreshLookupSilently();
+    if (!fresh || isReceive) return;
+
+    const lotsByItem = new Map<string, Lot[]>(
+      fresh.map((reagent): [string, Lot[]] => [reagent.itemId, reagent.lots])
+    );
+    const { cart: reconciledCart, notes } = reconcileCartWithLots(cartRef.current, lotsByItem);
+
+    if (reconciledCart.some((row, index) => row !== cartRef.current[index])) {
+      commitCart(reconciledCart);
+    }
+    if (notes.length > 0) {
+      setFeedback({ type: 'warn', msg: notes.join(' · ') });
+    }
+  }, [commitCart, isReceive, refreshLookupSilently]);
+
   const filteredResults = useMemo(() => {
     if (!search.trim()) return [];
     return reagents
@@ -124,7 +193,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
       .slice(0, 6);
   }, [search, reagents]);
 
-  const addReceiveItem = (match: Reagent, lotNo: string = '', expDate: string = '') => {
+  const addReceiveItem = useCallback((match: Reagent, lotNo: string = '', expDate: string = '') => {
     const newItem: MobileCartItem = {
       cartId: createCartId(match.itemId),
       itemId: match.itemId,
@@ -137,7 +206,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
 
     const existing = cartRef.current.find((item) => item.itemId === newItem.itemId && item.lotNo === newItem.lotNo);
 
-    setCart((prev) => {
+    updateCart((prev) => {
       const current = prev.find((item) => item.itemId === newItem.itemId && item.lotNo === newItem.lotNo);
       if (current) {
         return prev.map((item) => (item.cartId === current.cartId ? { ...item, qty: item.qty + 1 } : item));
@@ -154,66 +223,40 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
       unit: match.unit,
       incremented: true,
     });
-  };
+  }, [updateCart]);
 
-  const addDispenseItem = (match: Reagent, lotOverride?: string) => {
-    if (match.lots.length === 0) {
+  const addDispenseItem = useCallback((match: Reagent, lotOverride?: string) => {
+    const result = applyDispenseScan({
+      cart: cartRef.current,
+      match,
+      lotOverride,
+      today: todayInBangkok(new Date()),
+      createCartId,
+    });
+
+    if (!result.ok) {
       setLastAdded(null);
-      setFeedback({ type: 'error', msg: `ไม่พบสต๊อกที่พร้อมใช้งานสำหรับ ${match.name}` });
+      setFeedback({ type: 'error', msg: result.text });
       return;
     }
 
-    const sortedLots = [...match.lots].sort(
-      (a, b) => new Date(a.expDate).getTime() - new Date(b.expDate).getTime()
-    );
-    // Adding the same reagent again (typed by name) fills the earliest-expiring lot first;
-    // only when that cart row has reached the lot's stock does the next lot get a new row.
-    const qtyInCart = (inventoryId: number) => cartRef.current.find((item) => item.inventoryId === inventoryId)?.qty ?? 0;
-    let selectedLot = sortedLots.find((lot) => qtyInCart(lot.inventoryId) < lot.qty) ?? sortedLots[0];
-
-    if (lotOverride) {
-      const exactLot = sortedLots.find((lot) => lot.lotNo.toLowerCase() === lotOverride.toLowerCase());
-      if (exactLot) selectedLot = exactLot;
-    }
-
-    const newItem: MobileCartItem = {
-      cartId: createCartId(match.itemId),
-      inventoryId: selectedLot.inventoryId,
-      itemId: match.itemId,
-      name: match.name,
-      lotNo: selectedLot.lotNo,
-      expDate: selectedLot.expDate,
-      receivedOn: selectedLot.receivedOn,
-      qty: 1,
-      unit: match.unit,
-      maxQty: selectedLot.qty,
-      availableLots: sortedLots,
-    };
-
-    const existing = cartRef.current.find((item) => item.inventoryId === newItem.inventoryId);
-
-    setCart((prev) => {
-      const current = prev.find((item) => item.inventoryId === newItem.inventoryId);
-      if (current) {
-        return prev.map((item) =>
-          item.cartId === current.cartId
-            ? { ...item, qty: Math.min(item.qty + 1, item.maxQty || item.qty + 1) }
-            : item
-        );
-      }
-      return [newItem, ...prev];
-    });
-
-    setFeedback(null);
+    const previousQty = cartRef.current.find((item) => item.cartId === result.row.cartId)?.qty ?? 0;
+    commitCart(result.cart);
     setLastAdded({
-      cartId: existing?.cartId ?? newItem.cartId,
-      name: match.name,
-      lotNo: selectedLot.lotNo,
-      expDate: selectedLot.expDate,
-      unit: match.unit,
-      incremented: !existing || existing.qty < (existing.maxQty || existing.qty + 1),
+      cartId: result.row.cartId,
+      name: result.row.name,
+      lotNo: result.row.lotNo,
+      expDate: result.row.expDate,
+      unit: result.row.unit,
+      incremented: result.isNewRow || result.row.qty > previousQty,
     });
-  };
+
+    if (result.warnings.length > 0) {
+      setFeedback({ type: 'warn', msg: result.warnings.map((warning) => warning.text).join(' · ') });
+    } else {
+      setFeedback(null);
+    }
+  }, [commitCart]);
 
   const addToCart = useCallback(
     (match: Reagent, lotNo?: string, expDate?: string) => {
@@ -226,7 +269,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
       setSearch('');
       setShowResults(false);
     },
-    [isReceive]
+    [isReceive, addReceiveItem, addDispenseItem]
   );
 
   const handleScan = useCallback(
@@ -261,6 +304,53 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
     [addToCart, patterns, reagents, v2Patterns]
   );
 
+  // Continuous dispense scanning: never closes the scanner, reports the outcome to the camera UI.
+  const handleContinuousScan = useCallback(
+    (decodedText: string): ScanOutcome => {
+      const { data, match, lookupValues } = findMatchingReagentWithV2(decodedText, patterns, v2Patterns, reagents, v2Patterns.length > 0);
+      if (!data) {
+        return { status: 'error', message: 'ไม่สามารถอ่านบาร์โค้ดนี้ได้' };
+      }
+
+      if (!match) {
+        const parsedId = data.gtin || data.rawString || '-';
+        const parsedLot = data.lot === 'NEED_MANUAL_INPUT' ? '-' : data.lot;
+        return {
+          status: 'error',
+          message: `ไม่พบข้อมูลน้ำยาในระบบ | รหัส: ${parsedId} | ล็อต: ${parsedLot} | คำค้น: ${lookupValues.join(', ') || '-'}`,
+        };
+      }
+
+      const result = applyDispenseScan({
+        cart: cartRef.current,
+        match,
+        lotOverride: data.lot === 'NEED_MANUAL_INPUT' ? undefined : data.lot,
+        today: todayInBangkok(new Date()),
+        createCartId,
+      });
+
+      if (!result.ok) {
+        return { status: 'error', message: result.text };
+      }
+
+      commitCart(result.cart);
+      setLastScan({
+        cartId: result.row.cartId,
+        name: result.row.name,
+        lotNo: result.row.lotNo,
+        expDate: result.row.expDate,
+        unit: result.row.unit,
+        warnings: result.warnings.map((warning) => warning.text),
+      });
+
+      return {
+        status: result.warnings.length > 0 ? 'warn' : 'ok',
+        message: result.warnings[0]?.text,
+      };
+    },
+    [commitCart, patterns, reagents, v2Patterns]
+  );
+
   const handleManualAdd = (event: React.FormEvent) => {
     event.preventDefault();
     if (filteredResults.length === 1) {
@@ -271,13 +361,13 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   };
 
   const removeFromCart = (cartId: string) => {
-    setCart((prev) => prev.filter((item) => item.cartId !== cartId));
+    updateCart((prev) => prev.filter((item) => item.cartId !== cartId));
   };
 
   const undoLastAdded = () => {
     if (!lastAdded) return;
     const { cartId } = lastAdded;
-    setCart((prev) => {
+    updateCart((prev) => {
       const item = prev.find((entry) => entry.cartId === cartId);
       if (!item) return prev;
       if (item.qty <= 1) return prev.filter((entry) => entry.cartId !== cartId);
@@ -286,15 +376,42 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
     setLastAdded(null);
   };
 
+  // Drops one unit of a scanned row (the "−" button in the scan list).
+  const decrementScanRow = (cartId: string) => {
+    const nextCart = undoScanUnit(cartRef.current, cartId);
+    commitCart(nextCart);
+    if (!nextCart.some((item) => item.cartId === cartId)) {
+      setLastScan((current) => (current?.cartId === cartId ? null : current));
+    }
+  };
+
+  // Prime audio inside the click stack, reset per-session scan state, then refresh stock silently.
+  const openDispenseScanner = () => {
+    primeScanAudio();
+    setLastAdded(null);
+    setLastScan(null);
+    setScanMode(true);
+    void refreshAndReconcile();
+  };
+
   const scanNext = () => {
     setLastAdded(null);
     setFeedback(null);
-    setScanMode(true);
+    if (isReceive) {
+      setScanMode(true);
+      return;
+    }
+    void openDispenseScanner();
   };
+
+  const finishScanning = useCallback(() => {
+    setScanMode(false);
+    void refreshAndReconcile();
+  }, [refreshAndReconcile]);
 
   const updateQty = (cartId: string, newQty: string) => {
     const parsedQty = parseInt(newQty, 10) || 0;
-    setCart((prev) =>
+    updateCart((prev) =>
       prev.map((item) => {
         if (item.cartId !== cartId) return item;
         const limitedQty = isReceive ? parsedQty : Math.min(parsedQty, item.maxQty || parsedQty);
@@ -304,11 +421,11 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   };
 
   const updateReceiveField = (cartId: string, field: 'lotNo' | 'expDate', value: string) => {
-    setCart((prev) => prev.map((item) => (item.cartId === cartId ? { ...item, [field]: value } : item)));
+    updateCart((prev) => prev.map((item) => (item.cartId === cartId ? { ...item, [field]: value } : item)));
   };
 
   const updateDispenseLot = (cartId: string, selectedInventoryId: string) => {
-    setCart((prev) => {
+    updateCart((prev) => {
       const currentItem = prev.find((item) => item.cartId === cartId);
       if (!currentItem?.availableLots) return prev;
 
@@ -360,54 +477,77 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   };
 
   const handleSubmit = async () => {
-    const validItems = cart.filter((item) => item.qty > 0);
-
-    if (validItems.length === 0) {
-      setConfirmError('กรุณาระบุจำนวนที่มากกว่า 0');
-      return;
-    }
-
-    if (!lineIdToken && (!approverUsername.trim() || !approverPin.trim())) {
-      setConfirmError('กรุณากรอกชื่อผู้ใช้และ PIN');
-      return;
-    }
-
-    setSubmitting(true);
-    setConfirmError('');
+    if (submittingRef.current) return;
+    submittingRef.current = true;
 
     try {
-      const response = await fetch('/api/mobile/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode,
-          username: approverUsername.trim(),
-          pin: approverPin.trim(),
-          lineIdToken,
-          batchItems: validItems,
-        }),
-      });
+      const validItems = cart.filter((item) => item.qty > 0);
 
-      const result = await response.json() as { error?: string; approver?: { name: string; role: string } };
-      if (!response.ok) {
-        throw new Error(result.error || 'ส่งรายการไม่สำเร็จ');
+      if (validItems.length === 0) {
+        setConfirmError('กรุณาระบุจำนวนที่มากกว่า 0');
+        return;
       }
 
-      setFeedback({
-        type: 'success',
-        msg: isReceive
-          ? `รับเข้า ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || approverUsername}`
-          : `เบิกจ่าย ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || lineApprover?.name || approverUsername}`,
-      });
-      setCart([]);
-      setLastAdded(null);
-      setApproverPin('');
-      setConfirmOpen(false);
-      await loadLookupData();
-    } catch (err: unknown) {
-      const error = err as { message?: string };
-      setConfirmError(error.message || 'ส่งรายการไม่สำเร็จ');
+      if (!lineIdToken && (!approverUsername.trim() || !approverPin.trim())) {
+        setConfirmError('กรุณากรอกชื่อผู้ใช้และ PIN');
+        return;
+      }
+
+      setSubmitting(true);
+      setConfirmError('');
+
+      try {
+        const response = await fetch('/api/mobile/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            username: approverUsername.trim(),
+            pin: approverPin.trim(),
+            lineIdToken,
+            batchItems: validItems,
+          }),
+        });
+
+        const result = await response.json() as { error?: string; approver?: { name: string; role: string }; firstUseLots?: NewLotNotice[] };
+        if (!response.ok) {
+          throw new Error(result.error || 'ส่งรายการไม่สำเร็จ');
+        }
+
+        setFeedback({
+          type: 'success',
+          msg: isReceive
+            ? `รับเข้า ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || approverUsername}`
+            : `เบิกจ่าย ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || lineApprover?.name || approverUsername}`,
+        });
+
+        setFirstUseNotice(isReceive ? null : formatFirstUseNotice(result.firstUseLots ?? []));
+
+        if (isReceive) {
+          commitCart([]);
+        } else {
+          // Only remove the units that were actually submitted; keep anything scanned meanwhile.
+          const sentQty = new Map<string, number>(validItems.map((item) => [item.cartId, item.qty]));
+          const remaining = cartRef.current
+            .map((item) => {
+              const sent = sentQty.get(item.cartId);
+              return sent === undefined ? item : { ...item, qty: item.qty - sent };
+            })
+            .filter((item) => item.qty > 0);
+          commitCart(remaining);
+          setLastScan(null);
+        }
+
+        setLastAdded(null);
+        setApproverPin('');
+        setConfirmOpen(false);
+        await loadLookupData();
+      } catch (err: unknown) {
+        const error = err as { message?: string };
+        setConfirmError(error.message || 'ส่งรายการไม่สำเร็จ');
+      }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -457,18 +597,28 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
           </div>
         </div>
 
+        {firstUseNotice && <FirstUseNotice message={firstUseNotice} onDismiss={() => setFirstUseNotice(null)} />}
+
         {feedback && (
           <div
             role={feedback.type === 'error' ? 'alert' : 'status'}
             className={`flex items-center gap-3 rounded-2xl border p-3.5 ${
               feedback.type === 'success'
                 ? 'border-ok/25 bg-ok-bg text-ok'
-                : 'border-crit/25 bg-crit-bg text-crit'
+                : feedback.type === 'warn'
+                  ? 'border-warn/25 bg-warn-bg text-warn'
+                  : 'border-crit/25 bg-crit-bg text-crit'
             }`}
           >
-            {feedback.type === 'success' ? <CheckCircle size={18} className="shrink-0" /> : <XCircle size={18} className="shrink-0" />}
+            {feedback.type === 'success' ? (
+              <CheckCircle size={18} className="shrink-0" />
+            ) : feedback.type === 'warn' ? (
+              <Info size={18} className="shrink-0" />
+            ) : (
+              <XCircle size={18} className="shrink-0" />
+            )}
             <p className="flex-1 text-sm font-medium">{feedback.msg}</p>
-            <button onClick={() => setFeedback(null)} className="min-h-11 px-2 text-xs font-medium">
+            <button onClick={() => setFeedback(null)} className="min-h-11 min-w-24 px-2 text-xs font-medium">
               ปิด
             </button>
           </div>
@@ -483,8 +633,12 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
         <div className="space-y-3 rounded-[18px] border border-line bg-white p-3.5">
           <button
             onClick={() => {
-              setLastAdded(null);
-              setScanMode(true);
+              if (isReceive) {
+                setLastAdded(null);
+                setScanMode(true);
+                return;
+              }
+              void openDispenseScanner();
             }}
             className="flex h-14 w-full items-center justify-center gap-3 rounded-2xl bg-ink text-base font-medium text-white active:scale-[0.99]"
           >
@@ -538,10 +692,10 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             {cart.length > 0 && (
               <button
                 onClick={() => {
-                  setCart([]);
+                  commitCart([]);
                   setLastAdded(null);
                 }}
-                className="min-h-11 rounded-full px-3 text-[13px] font-medium text-crit"
+                className="min-h-11 min-w-24 rounded-full px-3 text-[13px] font-medium text-crit"
               >
                 ล้างทั้งหมด
               </button>
@@ -738,12 +892,31 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
       </Modal>
 
       {scanMode && (
-        <QRScanner
-          variant="mobile"
-          title={isReceive ? 'รับเข้าคลังหลัก' : 'เบิกจ่ายหน้างาน'}
-          onScan={handleScan}
-          onClose={() => setScanMode(false)}
-        />
+        isReceive ? (
+          <QRScanner
+            variant="mobile"
+            title="รับเข้าคลังหลัก"
+            onScan={handleScan}
+            onClose={() => setScanMode(false)}
+          />
+        ) : (
+          <QRScanner
+            variant="mobile"
+            title="เบิกจ่ายหน้างาน"
+            continuous
+            footer={
+              <ScanQueueList
+                rows={cart.filter((item) => item.qty > 0)}
+                highlightCartId={lastScan?.cartId ?? null}
+                highlightWarnings={lastScan?.warnings ?? []}
+                onDecrement={decrementScanRow}
+              />
+            }
+            doneLabel={formatDoneLabel(summarizeCart(cart))}
+            onScan={handleContinuousScan}
+            onClose={finishScanning}
+          />
+        )
       )}
     </div>
   );

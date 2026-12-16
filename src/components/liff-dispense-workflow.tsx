@@ -1,9 +1,10 @@
 "use client";
 
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import liff from "@line/liff";
 import {
+  AlertTriangle,
   Camera,
   CheckCircle,
   HandHelping,
@@ -17,11 +18,18 @@ import {
   XCircle,
 } from "lucide-react";
 import PinInput from "@/components/mobile/pin-input";
+import FirstUseNotice from "@/components/first-use-notice";
 import QtyStepper from "@/components/mobile/qty-stepper";
+import ScanQueueList from "@/components/mobile/scan-queue-list";
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from "@/lib/api-client";
 import { findMatchingReagentWithV2 } from "@/lib/barcode-parser";
+import { reconcileCartWithLots } from "@/lib/dispense-lots";
+import { applyDispenseScan, formatDoneLabel, summarizeCart, todayInBangkok, undoScanUnit } from "@/lib/dispense-scan";
+import { formatFirstUseNotice, type NewLotNotice } from "@/lib/new-lot-notice";
+import { primeScanAudio } from "@/lib/scan-audio";
 import { formatThaiDate } from "@/lib/thai-date";
 import QRScanner from "@/components/lazy-qr-scanner";
+import type { ScanOutcome } from "@/components/qr-scanner";
 
 type LinkedUser = { username: string; name: string; role: string };
 
@@ -43,6 +51,15 @@ type MobileLookupResponse = {
   reagents: Reagent[];
   patterns: BarcodePattern[];
   v2Patterns: BarcodePatternV2Runtime[];
+};
+
+type LastScan = {
+  cartId: string;
+  name: string;
+  lotNo: string;
+  expDate: string;
+  unit: string;
+  warnings: string[];
 };
 
 const createCartId = (itemId: string) => `${itemId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -75,13 +92,23 @@ export default function LiffDispenseWorkflow() {
   const [search, setSearch] = useState("");
   const [showResults, setShowResults] = useState(false);
   const [cart, setCart] = useState<MobileCartItem[]>([]);
-  const [feedback, setFeedback] = useState<{ type: "success" | "error"; msg: string } | null>(null);
+  const [lastScan, setLastScan] = useState<LastScan | null>(null);
+  const [firstUseNotice, setFirstUseNotice] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "success" | "warn" | "error"; msg: string } | null>(null);
   const [purpose, setPurpose] = useState("");
   const [otherPurpose, setOtherPurpose] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [approverUsername, setApproverUsername] = useState("");
   const [approverPin, setApproverPin] = useState("");
   const [confirmError, setConfirmError] = useState("");
+
+  const cartRef = useRef<MobileCartItem[]>([]);
+  const submittingRef = useRef<boolean>(false);
+
+  const commitCart = (next: MobileCartItem[]) => {
+    cartRef.current = next;
+    setCart(next);
+  };
 
   useEffect(() => {
     const initialize = async () => {
@@ -168,6 +195,28 @@ export default function LiffDispenseWorkflow() {
     }
   }, [idToken]);
 
+  // Same lookup request as loadLookupData, but without touching loading/error UI.
+  const refreshLookupSilently = async (): Promise<Reagent[] | null> => {
+    try {
+      const response = await fetch("/api/mobile/lookup", {
+        headers: { "X-Line-Id-Token": idToken },
+      });
+      const data = await response.json() as MobileLookupResponse & { error?: string };
+
+      if (!response.ok) {
+        throw new Error(data.error || "ไม่สามารถโหลดข้อมูลหน้า mobile ได้");
+      }
+
+      setReagents(data.reagents);
+      setPatterns(data.patterns);
+      setV2Patterns(data.v2Patterns || []);
+      return data.reagents;
+    } catch (err: unknown) {
+      console.warn(err);
+      return null;
+    }
+  };
+
   useEffect(() => {
     if (user && idToken) {
       void Promise.resolve().then(loadLookupData);
@@ -186,103 +235,108 @@ export default function LiffDispenseWorkflow() {
       .slice(0, 6);
   }, [reagents, search]);
 
-  const addDispenseItem = (match: Reagent, lotOverride?: string) => {
-    if (match.lots.length === 0) {
-      setFeedback({ type: "error", msg: `ไม่พบสต็อกที่พร้อมใช้งานสำหรับ ${match.name}` });
-      return;
-    }
-
-    const sortedLots = [...match.lots].sort(
-      (a, b) => new Date(a.expDate).getTime() - new Date(b.expDate).getTime()
-    );
-    // Adding the same reagent again (typed by name) fills the earliest-expiring lot first;
-    // only when that cart row has reached the lot's stock does the next lot get a new row.
-    const qtyInCart = (inventoryId: number) => cart.find((item) => item.inventoryId === inventoryId)?.qty ?? 0;
-    let selectedLot = sortedLots.find((lot) => qtyInCart(lot.inventoryId) < lot.qty) ?? sortedLots[0];
-
-    if (lotOverride) {
-      const exactLot = sortedLots.find((lot) => lot.lotNo.toLowerCase() === lotOverride.toLowerCase());
-      if (exactLot) selectedLot = exactLot;
-    }
-
-    const newItem: MobileCartItem = {
-      cartId: createCartId(match.itemId),
-      inventoryId: selectedLot.inventoryId,
-      itemId: match.itemId,
-      name: match.name,
-      lotNo: selectedLot.lotNo,
-      expDate: selectedLot.expDate,
-      receivedOn: selectedLot.receivedOn,
-      qty: 1,
-      unit: match.unit,
-      maxQty: selectedLot.qty,
-      availableLots: sortedLots,
-    };
-
-    setCart((current) => {
-      const existing = current.find((item) => item.inventoryId === newItem.inventoryId);
-      if (existing) {
-        return current.map((item) =>
-          item.cartId === existing.cartId
-            ? { ...item, qty: Math.min(item.qty + 1, item.maxQty || item.qty + 1) }
-            : item
-        );
-      }
-      return [newItem, ...current];
-    });
-
-    setFeedback({ type: "success", msg: `เพิ่ม ${match.name} (ล็อต ${selectedLot.lotNo}) เข้าสู่คิวเบิกจ่ายแล้ว` });
-  };
-
-  const addToCart = (match: Reagent, lotNo?: string) => {
-    addDispenseItem(match, lotNo);
-    setSearch("");
-    setShowResults(false);
-  };
-
-  const handleScan = (decodedText: string) => {
+  const runScan = (decodedText: string): { outcome: ScanOutcome; row?: MobileCartItem } => {
     const { data, match, lookupValues } = findMatchingReagentWithV2(decodedText, patterns, v2Patterns, reagents, v2Patterns.length > 0);
     if (!data) {
-      setFeedback({ type: "error", msg: "ไม่สามารถอ่านบาร์โค้ดนี้ได้" });
-      setScanMode(false);
-      return;
+      return { outcome: { status: "error", message: "ไม่สามารถอ่านบาร์โค้ดนี้ได้" } };
     }
 
     if (!match) {
       const parsedId = data.gtin || data.rawString || "-";
       const parsedLot = data.lot === "NEED_MANUAL_INPUT" ? "-" : data.lot;
-      setFeedback({
-        type: "error",
-        msg: `ไม่พบข้อมูลน้ำยาในระบบ | รหัส: ${parsedId} | ล็อต: ${parsedLot} | คำค้น: ${lookupValues.join(", ") || "-"}`,
-      });
-      setScanMode(false);
-      return;
+      return {
+        outcome: {
+          status: "error",
+          message: `ไม่พบข้อมูลน้ำยาในระบบ | รหัส: ${parsedId} | ล็อต: ${parsedLot} | คำค้น: ${lookupValues.join(", ") || "-"}`,
+        },
+      };
     }
 
-    addToCart(
+    const result = applyDispenseScan({
+      cart: cartRef.current,
       match,
-      data.lot === "NEED_MANUAL_INPUT" ? "" : data.lot
-    );
-    setScanMode(false);
+      lotOverride: data.lot === "NEED_MANUAL_INPUT" ? undefined : data.lot,
+      today: todayInBangkok(new Date()),
+      createCartId,
+    });
+
+    if (!result.ok) {
+      return { outcome: { status: "error", message: result.text } };
+    }
+
+    commitCart(result.cart);
+    setLastScan({
+      cartId: result.row.cartId,
+      name: result.row.name,
+      lotNo: result.row.lotNo,
+      expDate: result.row.expDate,
+      unit: result.row.unit,
+      warnings: result.warnings.map((warning) => warning.text),
+    });
+
+    return {
+      outcome: {
+        status: result.warnings.length > 0 ? "warn" : "ok",
+        message: result.warnings[0]?.text,
+      },
+      row: result.row,
+    };
+  };
+
+  const handleContinuousScan = (decodedText: string): ScanOutcome => runScan(decodedText).outcome;
+
+  const addToCart = (match: Reagent) => {
+    const result = applyDispenseScan({
+      cart: cartRef.current,
+      match,
+      today: todayInBangkok(new Date()),
+      createCartId,
+    });
+
+    if (!result.ok) {
+      setFeedback({ type: "error", msg: result.text });
+    } else {
+      commitCart(result.cart);
+      setFeedback({ type: "success", msg: `เพิ่ม ${match.name} (ล็อต ${result.row.lotNo}) เข้าสู่คิวเบิกจ่ายแล้ว` });
+      if (result.warnings.length > 0) {
+        setFeedback({ type: "warn", msg: result.warnings.map((warning) => warning.text).join(" · ") });
+      }
+    }
+
+    setSearch("");
+    setShowResults(false);
   };
 
   const handleManualAdd = (event: FormEvent) => {
     event.preventDefault();
     if (filteredResults.length === 1) {
       addToCart(filteredResults[0]);
-    } else {
-      handleScan(search);
+      return;
     }
+
+    const { outcome, row } = runScan(search);
+    if (outcome.status === "error") {
+      setFeedback({ type: "error", msg: outcome.message || "ไม่สามารถอ่านบาร์โค้ดนี้ได้" });
+      return;
+    }
+
+    if (outcome.status === "warn") {
+      setFeedback({ type: "warn", msg: outcome.message || "พบคำเตือนจากรายการสแกน" });
+    } else if (row) {
+      setFeedback({ type: "success", msg: `เพิ่ม ${row.name} (ล็อต ${row.lotNo}) เข้าสู่คิวเบิกจ่ายแล้ว` });
+    }
+    setSearch("");
+    setShowResults(false);
   };
 
   const removeFromCart = (cartId: string) => {
-    setCart((current) => current.filter((item) => item.cartId !== cartId));
+    commitCart(cartRef.current.filter((item) => item.cartId !== cartId));
   };
 
   const updateQty = (cartId: string, newQty: string) => {
     const parsedQty = parseInt(newQty, 10) || 0;
-    setCart((current) =>
-      current.map((item) => {
+    commitCart(
+      cartRef.current.map((item) => {
         if (item.cartId !== cartId) return item;
         return { ...item, qty: Math.min(parsedQty, item.maxQty || parsedQty) };
       })
@@ -290,28 +344,32 @@ export default function LiffDispenseWorkflow() {
   };
 
   const updateDispenseLot = (cartId: string, selectedInventoryId: string) => {
-    setCart((current) => {
-      const currentItem = current.find((item) => item.cartId === cartId);
-      if (!currentItem?.availableLots) return current;
+    const current = cartRef.current;
+    const currentItem = current.find((item) => item.cartId === cartId);
+    if (!currentItem?.availableLots) return;
 
-      const selectedLot = currentItem.availableLots.find((lot) => String(lot.inventoryId) === selectedInventoryId);
-      if (!selectedLot) return current;
+    const selectedLot = currentItem.availableLots.find((lot) => String(lot.inventoryId) === selectedInventoryId);
+    if (!selectedLot) return;
 
-      const duplicateItem = current.find(
-        (item) => item.cartId !== cartId && item.inventoryId === selectedLot.inventoryId
-      );
+    const duplicateItem = current.find(
+      (item) => item.cartId !== cartId && item.inventoryId === selectedLot.inventoryId
+    );
 
-      if (duplicateItem) {
-        return current
+    if (duplicateItem) {
+      commitCart(
+        current
           .filter((item) => item.cartId !== cartId)
           .map((item) =>
             item.cartId === duplicateItem.cartId
               ? { ...item, qty: Math.min(item.qty + currentItem.qty, item.maxQty || item.qty + currentItem.qty) }
               : item
-          );
-      }
+          )
+      );
+      return;
+    }
 
-      return current.map((item) =>
+    commitCart(
+      current.map((item) =>
         item.cartId === cartId
           ? {
               ...item,
@@ -323,8 +381,38 @@ export default function LiffDispenseWorkflow() {
               qty: Math.min(item.qty, selectedLot.qty),
             }
           : item
-      );
-    });
+      )
+    );
+  };
+
+  // Drops one unit of a scanned row (the "−" button in the scan list).
+  const decrementScanRow = (cartId: string) => {
+    const nextCart = undoScanUnit(cartRef.current, cartId);
+    commitCart(nextCart);
+    if (!nextCart.some((item) => item.cartId === cartId)) {
+      setLastScan((current) => (current?.cartId === cartId ? null : current));
+    }
+  };
+
+  const finishScanning = () => {
+    setScanMode(false);
+    void (async () => {
+      const refreshedReagents = await refreshLookupSilently();
+      if (!refreshedReagents) return;
+
+      const lotsByItem = new Map<string, Lot[]>();
+      for (const reagent of refreshedReagents) {
+        lotsByItem.set(reagent.itemId, reagent.lots);
+      }
+
+      const reconciled = reconcileCartWithLots(cartRef.current, lotsByItem);
+      if (reconciled.cart.some((row, index) => row !== cartRef.current[index])) {
+        commitCart(reconciled.cart);
+      }
+      if (reconciled.notes.length > 0) {
+        setFeedback({ type: "warn", msg: reconciled.notes.join(" · ") });
+      }
+    })();
   };
 
   const choosePurposePreset = (preset: string) => {
@@ -361,22 +449,30 @@ export default function LiffDispenseWorkflow() {
   };
 
   const handleSubmit = async () => {
-    const validItems = cart.filter((item) => item.qty > 0);
-
-    if (validItems.length === 0) {
-      setConfirmError("กรุณาระบุจำนวนที่มากกว่า 0");
-      return;
-    }
-
-    if (!idToken && (!approverUsername.trim() || !approverPin.trim())) {
-      setConfirmError("กรุณากรอกชื่อผู้ใช้และ PIN");
-      return;
-    }
-
-    setSubmitting(true);
-    setConfirmError("");
+    if (submittingRef.current) return;
+    submittingRef.current = true;
 
     try {
+      const validItems = cart.filter((item) => item.qty > 0);
+
+      if (validItems.length === 0) {
+        setConfirmError("กรุณาระบุจำนวนที่มากกว่า 0");
+        return;
+      }
+
+      if (!idToken && (!approverUsername.trim() || !approverPin.trim())) {
+        setConfirmError("กรุณากรอกชื่อผู้ใช้และ PIN");
+        return;
+      }
+
+      setSubmitting(true);
+      setConfirmError("");
+
+      const submittedQty = new Map<string, number>();
+      for (const item of validItems) {
+        submittedQty.set(item.cartId, item.qty);
+      }
+
       const response = await fetch("/api/mobile/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -389,7 +485,7 @@ export default function LiffDispenseWorkflow() {
         }),
       });
 
-      const result = await response.json() as { error?: string; approver?: { name: string; role: string } };
+      const result = await response.json() as { error?: string; approver?: { name: string; role: string }; firstUseLots?: NewLotNotice[] };
       if (!response.ok) {
         throw new Error(result.error || "ส่งรายการไม่สำเร็จ");
       }
@@ -398,7 +494,17 @@ export default function LiffDispenseWorkflow() {
         type: "success",
         msg: `เบิกจ่าย ${validItems.length} รายการเรียบร้อย อนุมัติโดย ${result.approver?.name || user?.name || approverUsername}`,
       });
-      setCart([]);
+      setFirstUseNotice(formatFirstUseNotice(result.firstUseLots ?? []));
+      commitCart(
+        cartRef.current
+          .map((item) => {
+            const sentQty = submittedQty.get(item.cartId);
+            if (sentQty === undefined) return item;
+            return { ...item, qty: item.qty - sentQty };
+          })
+          .filter((item) => item.qty > 0)
+      );
+      setLastScan(null);
       setApproverPin("");
       setPurpose("");
       setOtherPurpose(false);
@@ -409,12 +515,14 @@ export default function LiffDispenseWorkflow() {
       setConfirmError(submitError.message || "ส่งรายการไม่สำเร็จ");
     } finally {
       setSubmitting(false);
+      submittingRef.current = false;
     }
   };
 
   const validItems = cart.filter((item) => item.qty > 0);
   const totalUnits = validItems.reduce((total, item) => total + item.qty, 0);
   const activeStep = confirmOpen ? 3 : cart.length > 0 ? 2 : 1;
+  const cartDoneLabel = formatDoneLabel(summarizeCart(cart));
 
   if (loading) {
     return (
@@ -533,11 +641,29 @@ export default function LiffDispenseWorkflow() {
         </header>
 
         <div className="space-y-3 px-4 py-3">
+          {firstUseNotice && <FirstUseNotice message={firstUseNotice} onDismiss={() => setFirstUseNotice(null)} />}
+
           {feedback && (
-            <div className={`flex items-start gap-3 rounded-2xl border p-3.5 ${feedback.type === "success" ? "border-ok/25 bg-ok-bg text-ok" : "border-crit/25 bg-crit-bg text-crit"}`} role="status" aria-live="polite">
-              {feedback.type === "success" ? <CheckCircle className="mt-0.5 shrink-0" size={20} /> : <XCircle className="mt-0.5 shrink-0" size={20} />}
+            <div
+              className={`flex items-start gap-3 rounded-2xl border p-3.5 ${
+                feedback.type === "success"
+                  ? "border-ok/25 bg-ok-bg text-ok"
+                  : feedback.type === "warn"
+                    ? "border-warn/25 bg-warn-bg text-warn"
+                    : "border-crit/25 bg-crit-bg text-crit"
+              }`}
+              role="status"
+              aria-live="polite"
+            >
+              {feedback.type === "success" ? (
+                <CheckCircle className="mt-0.5 shrink-0" size={20} />
+              ) : feedback.type === "warn" ? (
+                <AlertTriangle className="mt-0.5 shrink-0" size={20} />
+              ) : (
+                <XCircle className="mt-0.5 shrink-0" size={20} />
+              )}
               <p className="min-w-0 flex-1 text-sm font-medium leading-5">{feedback.msg}</p>
-              <button type="button" onClick={() => setFeedback(null)} className="min-h-11 shrink-0 rounded-xl px-3 text-xs font-medium underline underline-offset-2">ปิด</button>
+              <button type="button" onClick={() => setFeedback(null)} className="min-h-11 min-w-24 shrink-0 rounded-xl px-3 text-xs font-medium underline underline-offset-2">ปิด</button>
             </div>
           )}
 
@@ -560,7 +686,12 @@ export default function LiffDispenseWorkflow() {
             <div className="mt-3 grid grid-cols-[52px_minmax(0,1fr)] gap-2">
               <button
                 type="button"
-                onClick={() => setScanMode(true)}
+                onClick={() => {
+                  primeScanAudio();
+                  setLastScan(null);
+                  void refreshLookupSilently();
+                  setScanMode(true);
+                }}
                 disabled={lookupLoading}
                 aria-label="สแกนบาร์โค้ด"
                 className="flex h-12 items-center justify-center rounded-xl bg-line-green-ink text-white transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
@@ -622,7 +753,7 @@ export default function LiffDispenseWorkflow() {
                 <p className="mt-0.5 text-xs text-ink-muted">{validItems.length} รายการ · {totalUnits} หน่วย</p>
               </div>
               {cart.length > 0 && (
-                <button type="button" onClick={() => setCart([])} className="min-h-11 rounded-xl px-3 text-xs font-medium text-crit underline underline-offset-2">ล้างทั้งหมด</button>
+                <button type="button" onClick={() => commitCart([])} className="min-h-11 rounded-xl px-3 text-xs font-medium text-crit underline underline-offset-2">ล้างทั้งหมด</button>
               )}
             </div>
 
@@ -828,7 +959,24 @@ export default function LiffDispenseWorkflow() {
         </div>
       )}
 
-      {scanMode && <QRScanner variant="mobile" title="เบิกจ่ายน้ำยา" onScan={handleScan} onClose={() => setScanMode(false)} />}
+      {scanMode && (
+        <QRScanner
+          variant="mobile"
+          title="เบิกจ่ายน้ำยา"
+          continuous
+          footer={
+            <ScanQueueList
+              rows={cart.filter((item) => item.qty > 0)}
+              highlightCartId={lastScan?.cartId ?? null}
+              highlightWarnings={lastScan?.warnings ?? []}
+              onDecrement={decrementScanRow}
+            />
+          }
+          doneLabel={cartDoneLabel}
+          onScan={handleContinuousScan}
+          onClose={finishScanning}
+        />
+      )}
     </section>
   );
 }
