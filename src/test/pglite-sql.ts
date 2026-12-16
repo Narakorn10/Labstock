@@ -104,6 +104,11 @@ export const PURCHASE_ORDER_TEST_SCHEMA = `
     id SERIAL PRIMARY KEY, timestamp TIMESTAMPTZ DEFAULT NOW(), item_id TEXT, name TEXT, lot_no TEXT, action TEXT,
     quantity NUMERIC, username TEXT, user_agent TEXT, ip_address TEXT
   );
+  CREATE TABLE stock_request_keys (
+    id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('dispense', 'receive')), department_id INTEGER NOT NULL DEFAULT 0,
+    request_key TEXT NOT NULL, payload_hash TEXT NOT NULL, username TEXT, response JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE UNIQUE INDEX stock_request_keys_unique_idx ON stock_request_keys (kind, department_id, request_key);
   CREATE TABLE users (
     username TEXT PRIMARY KEY, name TEXT, role TEXT, vendor TEXT, department TEXT
   );

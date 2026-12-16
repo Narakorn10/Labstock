@@ -6,6 +6,9 @@ import { notifyUsers, notifyUsersVendorScoped } from "@/lib/notifications";
 import type { LowStockItem } from "@/lib/line-flex-templates";
 import type { NewLotNotice } from "@/lib/new-lot-notice";
 import { REFILL_ACTION } from "@/lib/real-usage";
+import { AppError as IdempotencyAppError } from "@/lib/errors";
+import { hashRequestPayload, type StockRequestKind } from "@/lib/stock-request-key";
+import { claimStockRequest, lookupStockRequest, pruneStockRequests, replayAfterRace } from "@/lib/stock-request-ledger";
 
 // Log actions that mean "this lot was taken out for use" (the same two that real-usage counts as usage).
 const DISPENSE_ACTION = "เบิกไปหน้างาน";
@@ -23,6 +26,26 @@ export interface StockBatchItem {
 interface AuditContext {
   userAgent: string;
   ipAddress: string;
+}
+
+/** requestKey = clientRequestId from the browser (already normalised). Without it the batch runs exactly as before. */
+export interface StockRequestOptions {
+  requestKey?: string | null;
+}
+
+/**
+ * Looks the key up before any stock work. "replay" = this exact request already ran: return its saved result.
+ * "claim" = first time: the caller adds claimStockRequest as the first statement of its transaction.
+ * "off" = no key, or migration v38 not applied yet: behave as before.
+ */
+async function prepareRequestKey(kind: StockRequestKind, scope: DepartmentScope, batchItems: StockBatchItem[], requestKey: string | null | undefined) {
+  if (!requestKey) return { mode: "off" as const };
+  const payloadHash = hashRequestPayload(kind, batchItems);
+  const found = await lookupStockRequest(kind, scope, requestKey, payloadHash);
+  if (found.status === "match") return { mode: "replay" as const, response: found.response };
+  if (found.status === "mismatch") throw new IdempotencyAppError("IDEMPOTENCY_KEY_REUSED");
+  if (found.status === "unavailable") return { mode: "off" as const };
+  return { mode: "claim" as const, requestKey, payloadHash };
 }
 
 const getActorName = (user: AuthenticatedUser) => {
@@ -133,10 +156,13 @@ export async function runReceiveBatch(
   batchItems: StockBatchItem[],
   user: AuthenticatedUser,
   audit: AuditContext,
-  scope: DepartmentScope
+  scope: DepartmentScope,
+  options: StockRequestOptions = {}
 ) {
   // Mode "all" (viewing every department) cannot write: throws DEPARTMENT_READ_ONLY before any SQL runs.
   writeDepartmentId(scope);
+  const requestGate = await prepareRequestKey("receive", scope, batchItems, options.requestKey);
+  if (requestGate.mode === "replay") return { ...requestGate.response, duplicate: true } as { success: boolean; message: string; newLots: NewLotNotice[]; duplicate?: boolean };
   const d = deptInsert(scope);
   const masterData = await sql`SELECT item_id, name, is_active FROM master_data WHERE ${deptWhere(scope)}`;
   const itemNameMap: Record<string, string> = {};
@@ -181,7 +207,15 @@ export async function runReceiveBatch(
   );
 
   const actor = getActorName(user);
-  await sql.transaction((transaction) => validItems.flatMap((item) => [
+  const receiveResult = {
+    success: true,
+    message: `รับเข้าสำเร็จ ${validItems.length} รายการ`,
+    newLots,
+  };
+  const receiveClaims = (transaction: Parameters<typeof claimStockRequest>[0]) => requestGate.mode === "claim"
+    ? [claimStockRequest(transaction, { kind: "receive", scope, requestKey: requestGate.requestKey, payloadHash: requestGate.payloadHash, username: user.username, response: receiveResult })]
+    : [];
+  const receiveError = await sql.transaction((transaction) => [...receiveClaims(transaction), ...validItems.flatMap((item) => [
     transaction`
       SELECT labstock_assert(EXISTS (
         SELECT 1 FROM master_data
@@ -212,7 +246,13 @@ export async function runReceiveBatch(
       SELECT item_id, ${itemNameMap[item.itemId.toLowerCase()] || 'Unknown'}, lot_no, 'รับเข้าสต๊อกหลัก', ${item.qty}, ${actor}, ${audit.userAgent}, ${audit.ipAddress}${d.value}
       FROM upserted
     `,
-  ]));
+  ])]).then(() => null, (err: unknown) => err);
+  if (receiveError) {
+    const replay = requestGate.mode === "claim" ? await replayAfterRace(receiveError, "receive", scope, requestGate.requestKey, requestGate.payloadHash) : null;
+    if (replay) return { ...replay, duplicate: true } as typeof receiveResult & { duplicate: boolean };
+    throw receiveError;
+  }
+  if (requestGate.mode === "claim") await pruneStockRequests();
   validItems.forEach((item) => affectedItemIds.push(item.itemId));
 
   const completedItems = batchItems
@@ -237,21 +277,20 @@ export async function runReceiveBatch(
 
   await notifyLowStockForAffectedItems(affectedItemIds, scope);
 
-  return {
-    success: true,
-    message: `รับเข้าสำเร็จ ${validItems.length} รายการ`,
-    newLots,
-  };
+  return receiveResult;
 }
 
 export async function runDispenseBatch(
   batchItems: StockBatchItem[],
   user: AuthenticatedUser,
   audit: AuditContext,
-  scope: DepartmentScope
+  scope: DepartmentScope,
+  options: StockRequestOptions = {}
 ) {
   // Mode "all" (viewing every department) cannot write: throws DEPARTMENT_READ_ONLY before any SQL runs.
   writeDepartmentId(scope);
+  const requestGate = await prepareRequestKey("dispense", scope, batchItems, options.requestKey);
+  if (requestGate.mode === "replay") return { ...requestGate.response, duplicate: true } as { success: boolean; message: string; firstUseLots: NewLotNotice[]; duplicate?: boolean };
   const masterData = await sql`SELECT item_id, name, is_active FROM master_data WHERE ${deptWhere(scope)}`;
   const masterMap: Record<string, string> = {};
   const activeMap: Record<string, boolean> = {};
@@ -332,7 +371,15 @@ export async function runDispenseBatch(
 
   const actor = getActorName(user);
   const d = deptInsert(scope);
-  await sql.transaction((transaction) => preparedItems.flatMap((item) => [
+  const dispenseResult = {
+    success: true,
+    message: "เบิกจ่ายสำเร็จ",
+    firstUseLots,
+  };
+  const dispenseClaims = (transaction: Parameters<typeof claimStockRequest>[0]) => requestGate.mode === "claim"
+    ? [claimStockRequest(transaction, { kind: "dispense", scope, requestKey: requestGate.requestKey, payloadHash: requestGate.payloadHash, username: user.username, response: dispenseResult })]
+    : [];
+  const dispenseError = await sql.transaction((transaction) => [...dispenseClaims(transaction), ...preparedItems.flatMap((item) => [
     transaction`
       SELECT labstock_assert(EXISTS (
         SELECT 1 FROM master_data
@@ -364,7 +411,13 @@ export async function runDispenseBatch(
         FROM updated
       `,
     ]),
-  ]));
+  ])]).then(() => null, (err: unknown) => err);
+  if (dispenseError) {
+    const replay = requestGate.mode === "claim" ? await replayAfterRace(dispenseError, "dispense", scope, requestGate.requestKey, requestGate.payloadHash) : null;
+    if (replay) return { ...replay, duplicate: true } as typeof dispenseResult & { duplicate: boolean };
+    throw dispenseError;
+  }
+  if (requestGate.mode === "claim") await pruneStockRequests();
   preparedItems.forEach((item) => affectedItemIds.push(item.targetItemId));
 
   const completedItems = preparedItems
@@ -389,9 +442,5 @@ export async function runDispenseBatch(
 
   await notifyLowStockForAffectedItems(affectedItemIds, scope);
 
-  return {
-    success: true,
-    message: "เบิกจ่ายสำเร็จ",
-    firstUseLots,
-  };
+  return dispenseResult;
 }

@@ -4,6 +4,7 @@ import { hasMenuPermission } from "@/lib/auth-utils";
 import { trackRoute } from "@/lib/app-events";
 import { getDepartmentScope } from "@/lib/scoped-db";
 import { runDispenseBatch } from "@/lib/stock-transactions";
+import { normalizeRequestKey } from "@/lib/stock-request-key";
 
 export const POST = trackRoute({ action: "dispense" }, async (request: Request, ctx) => {
   try {
@@ -16,7 +17,7 @@ export const POST = trackRoute({ action: "dispense" }, async (request: Request, 
       return apiError("FORBIDDEN", { requestId: ctx.requestId });
     }
 
-    const { batchItems } = await request.json();
+    const { batchItems, clientRequestId } = await request.json();
     ctx.details = { count: Array.isArray(batchItems) ? batchItems.length : undefined, items: batchItems };
     if (!Array.isArray(batchItems) || batchItems.length === 0) {
       return apiError("VALIDATION_FAILED", { requestId: ctx.requestId });
@@ -25,7 +26,7 @@ export const POST = trackRoute({ action: "dispense" }, async (request: Request, 
     const ipAddress = request.headers.get("x-forwarded-for") || "Unknown";
 
     const scope = await getDepartmentScope(user);
-    const result = await runDispenseBatch(batchItems, user, { userAgent, ipAddress }, scope);
+    const result = await runDispenseBatch(batchItems, user, { userAgent, ipAddress }, scope, { requestKey: normalizeRequestKey(clientRequestId) });
     return NextResponse.json(result);
   } catch (error: unknown) {
     return ctx.fail(error);

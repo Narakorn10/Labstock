@@ -8,6 +8,7 @@ import { PIN_ATTEMPT_LIMIT, countRecentPinAttempts, markPinAttemptSuccess, recor
 import { getLineLinkedUser, hasUserLineIdColumn, verifyLineIdToken } from "@/lib/line-liff-auth";
 import { getDepartmentScope } from "@/lib/scoped-db";
 import { runDispenseBatch, runReceiveBatch, StockBatchItem } from "@/lib/stock-transactions";
+import { normalizeRequestKey } from "@/lib/stock-request-key";
 
 type MobileMode = "receive" | "dispense";
 
@@ -19,6 +20,7 @@ export const POST = trackRoute({ action: "mobile.confirm" }, async (request: Req
       pin?: string;
       lineIdToken?: string;
       batchItems?: StockBatchItem[];
+      clientRequestId?: string;
     };
 
     const mode = body.mode;
@@ -108,9 +110,10 @@ export const POST = trackRoute({ action: "mobile.confirm" }, async (request: Req
     const userAgent = request.headers.get("user-agent") || "Unknown";
     const ipAddress = request.headers.get("x-forwarded-for") || "Unknown";
 
+    const requestKey = normalizeRequestKey(body.clientRequestId);
     const result = mode === "receive"
-      ? await runReceiveBatch(batchItems, user, { userAgent, ipAddress }, await getDepartmentScope(user))
-      : await runDispenseBatch(batchItems, user, { userAgent, ipAddress }, await getDepartmentScope(user));
+      ? await runReceiveBatch(batchItems, user, { userAgent, ipAddress }, await getDepartmentScope(user), { requestKey })
+      : await runDispenseBatch(batchItems, user, { userAgent, ipAddress }, await getDepartmentScope(user), { requestKey });
 
     return NextResponse.json({
       ...result,

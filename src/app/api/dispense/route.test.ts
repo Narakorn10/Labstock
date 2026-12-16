@@ -48,7 +48,20 @@ describe("Dispense API permissions", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.hasMenuPermission).toHaveBeenCalledWith(expect.any(Request), "dispense");
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "legacy" });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "legacy" }, { requestKey: null });
+  });
+
+  it("passes a valid clientRequestId on as the request key, and drops an invalid one", async () => {
+    const user = { username: "staff", name: "Staff", role: "Operator" };
+    mocks.hasMenuPermission.mockResolvedValue({ user, allowed: true });
+    mocks.runDispenseBatch.mockResolvedValue({ success: true });
+    const items = [{ itemId: "CHEM-R-001", lotNo: "L1", qty: 1, inventoryId: 1 }];
+
+    await POST(dispenseRequest({ body: JSON.stringify({ batchItems: items, clientRequestId: " key-1 " }) }));
+    expect(mocks.runDispenseBatch).toHaveBeenLastCalledWith(items, user, expect.any(Object), { mode: "legacy" }, { requestKey: "key-1" });
+
+    await POST(dispenseRequest({ body: JSON.stringify({ batchItems: items, clientRequestId: "bad key!" }) }));
+    expect(mocks.runDispenseBatch).toHaveBeenLastCalledWith(items, user, expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 
   it("records who tried to dispense and why it was refused", async () => {
@@ -77,7 +90,7 @@ describe("dispense API department scope", () => {
     const response = await POST(dispenseRequest());
 
     expect(response.status).toBe(200);
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "one", departmentId: 2 });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "one", departmentId: 2 }, { requestKey: null });
   });
 
   it("answers 404 and never dispenses when the user asked for a department they are not in", async () => {
@@ -95,7 +108,7 @@ describe("dispense API department scope", () => {
 
     const response = await POST(dispenseRequest());
 
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(expect.any(Array), expect.anything(), expect.any(Object), { mode: "all" });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(expect.any(Array), expect.anything(), expect.any(Object), { mode: "all" }, { requestKey: null });
     expect(response.status).toBe(409);
     expect((await response.json()).code).toBe("DEPARTMENT_READ_ONLY");
   });
