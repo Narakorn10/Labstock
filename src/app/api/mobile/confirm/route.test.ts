@@ -157,7 +157,7 @@ describe("POST /api/mobile/confirm dispense department scope", () => {
     const response = await confirm();
 
     expect(response.status).toBe(200);
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.objectContaining({ username: "mt" }), expect.any(Object), { mode: "legacy" });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.objectContaining({ username: "mt" }), expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 
   it("passes { mode: \"one\", departmentId } when the approver has a department scope", async () => {
@@ -166,7 +166,7 @@ describe("POST /api/mobile/confirm dispense department scope", () => {
 
     await confirm();
 
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 2 });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 2 }, { requestKey: null });
   });
 
   it("maps AppError ITEM_NOT_IN_DEPARTMENT to 409 with a Thai message", async () => {
@@ -228,7 +228,7 @@ describe("POST /api/mobile/confirm receive department scope", () => {
     const response = await confirm();
 
     expect(response.status).toBe(200);
-    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(item, expect.objectContaining({ username: "mt" }), expect.any(Object), { mode: "legacy" });
+    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(item, expect.objectContaining({ username: "mt" }), expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 
   it("passes { mode: \"one\", departmentId } when the approver has a department scope", async () => {
@@ -237,7 +237,7 @@ describe("POST /api/mobile/confirm receive department scope", () => {
 
     await confirm();
 
-    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 2 });
+    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 2 }, { requestKey: null });
   });
 
   it("maps AppError ITEM_NOT_IN_DEPARTMENT to 409 with a Thai message", async () => {
@@ -271,6 +271,16 @@ describe("POST /api/mobile/confirm flag off: successful response is unchanged", 
     mocks.roleHasMenu.mockResolvedValue(true);
   });
 
+  it.each(["receive", "dispense"] as const)("%s passes clientRequestId on as the request key", async (mode) => {
+    mocks.runReceiveBatch.mockResolvedValue({ success: true, message: "ok" });
+    mocks.runDispenseBatch.mockResolvedValue({ success: true, message: "ok" });
+
+    await post({ mode, username: "mt", pin: "1234", batchItems: item, clientRequestId: "key-9" });
+
+    const run = mode === "receive" ? mocks.runReceiveBatch : mocks.runDispenseBatch;
+    expect(run).toHaveBeenLastCalledWith(item, expect.anything(), expect.any(Object), { mode: "legacy" }, { requestKey: "key-9" });
+  });
+
   it.each(["receive", "dispense"] as const)("%s returns the run result plus the approver", async (mode) => {
     mocks.runReceiveBatch.mockResolvedValue({ success: true, message: "ok" });
     mocks.runDispenseBatch.mockResolvedValue({ success: true, message: "ok" });
@@ -280,7 +290,7 @@ describe("POST /api/mobile/confirm flag off: successful response is unchanged", 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, message: "ok", approver: { username: "mt", name: "MT", role: "Manager" } });
     const run = mode === "receive" ? mocks.runReceiveBatch : mocks.runDispenseBatch;
-    expect(run).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "legacy" });
+    expect(run).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 });
 
@@ -357,7 +367,7 @@ describe("POST /api/mobile/confirm with departments on (resolveDepartmentForVeri
     expect(response.status).toBe(200);
     expect(mocks.resolveDepartmentForVerifiedUser).toHaveBeenCalledTimes(1);
     expect(mocks.resolveDepartmentForVerifiedUser).toHaveBeenCalledWith(verifiedUser);
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.objectContaining({ username: "user1" }), expect.any(Object), { mode: "one", departmentId: 1 });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.objectContaining({ username: "user1" }), expect.any(Object), { mode: "one", departmentId: 1 }, { requestKey: null });
   });
 
   it("d) an Admin works in one department, never in mode all", async () => {
@@ -367,8 +377,8 @@ describe("POST /api/mobile/confirm with departments on (resolveDepartmentForVeri
     await pin("receive");
     await pin("dispense");
 
-    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 1 });
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 1 });
+    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 1 }, { requestKey: null });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 1 }, { requestKey: null });
   });
 
   it("e) flag off: the resolver is not called, the answer and the legacy scope are unchanged", async () => {
@@ -379,7 +389,7 @@ describe("POST /api/mobile/confirm with departments on (resolveDepartmentForVeri
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, approver: { username: "user1", name: "User One", role: "Manager" } });
     expect(mocks.resolveDepartmentForVerifiedUser).not.toHaveBeenCalled();
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, verifiedUser, expect.any(Object), { mode: "legacy" });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, verifiedUser, expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 
   it("f) an unexpected resolver error is answered by the generic handler: no raw message, nothing runs", async () => {
@@ -402,7 +412,7 @@ describe("POST /api/mobile/confirm with departments on (resolveDepartmentForVeri
     expect(response.status).toBe(200);
     expect(mocks.markDepartmentsNotReady).toHaveBeenCalledTimes(1);
     expect(await response.json()).toEqual({ success: true, approver: { username: "user1", name: "User One", role: "Manager" } });
-    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, verifiedUser, expect.any(Object), { mode: "legacy" });
+    expect(mocks.runDispenseBatch).toHaveBeenCalledWith(item, verifiedUser, expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 
   it("h) the resolver gets the username from the verification, not the (differently cased) body", async () => {
@@ -433,7 +443,7 @@ describe("POST /api/mobile/confirm with departments on (resolveDepartmentForVeri
     expect(lineResponse.status).toBe(200);
     expect(mocks.roleHasMenu).toHaveBeenLastCalledWith("Technician", "dispense");
     expect((await lineResponse.json()).approver.role).toBe("Technician");
-    expect(mocks.runDispenseBatch).toHaveBeenLastCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 2 });
+    expect(mocks.runDispenseBatch).toHaveBeenLastCalledWith(item, expect.anything(), expect.any(Object), { mode: "one", departmentId: 2 }, { requestKey: null });
   });
 
   it("j2) a role without the menu in the department is refused with the existing 403", async () => {

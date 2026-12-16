@@ -173,6 +173,8 @@ export interface ApiResponse<T = unknown> {
   newLots?: NewLotNotice[];
   /** /api/dispense: lots dispensed for the first time (see new-lot-notice.ts) */
   firstUseLots?: NewLotNotice[];
+  /** true when this exact request (same clientRequestId) had already been done; stock was NOT changed again */
+  duplicate?: boolean;
   error?: string;
   data?: T;
   user?: User;
@@ -377,13 +379,13 @@ export const apiClient = {
     return res.data;
   },
 
-  receiveBatch: async (batchItems: BatchItem[]) => {
-    const res = await instance.post<ApiResponse>('/api/receive', { batchItems });
+  receiveBatch: async (batchItems: BatchItem[], clientRequestId?: string) => {
+    const res = await instance.post<ApiResponse>('/api/receive', { batchItems, clientRequestId });
     return res.data;
   },
 
-  dispenseBatch: async (batchItems: BatchItem[]) => {
-    const res = await instance.post<ApiResponse>('/api/dispense', { batchItems });
+  dispenseBatch: async (batchItems: BatchItem[], clientRequestId?: string) => {
+    const res = await instance.post<ApiResponse>('/api/dispense', { batchItems, clientRequestId });
     return res.data;
   },
 

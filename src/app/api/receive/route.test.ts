@@ -48,7 +48,7 @@ describe("Receive API permissions", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.hasMenuPermission).toHaveBeenCalledWith(expect.any(Request), "receive");
-    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "legacy" });
+    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 });
 
@@ -68,7 +68,7 @@ describe("receive API department scope", () => {
     const response = await POST(receiveRequest());
 
     expect(response.status).toBe(200);
-    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "one", departmentId: 2 });
+    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(expect.any(Array), user, expect.any(Object), { mode: "one", departmentId: 2 }, { requestKey: null });
   });
 
   it("answers 404 and never receives when the user asked for a department they are not in", async () => {
@@ -86,7 +86,7 @@ describe("receive API department scope", () => {
 
     const response = await POST(receiveRequest());
 
-    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(expect.any(Array), expect.anything(), expect.any(Object), { mode: "all" });
+    expect(mocks.runReceiveBatch).toHaveBeenCalledWith(expect.any(Array), expect.anything(), expect.any(Object), { mode: "all" }, { requestKey: null });
     expect(response.status).toBe(409);
     expect((await response.json()).code).toBe("DEPARTMENT_READ_ONLY");
   });
@@ -129,6 +129,19 @@ describe("receive API error responses", () => {
     const response = await POST(receiveRequest());
     expect(response.status).toBe(409);
     expect((await response.json()).code).toBe("REAGENT_INACTIVE");
+  });
+
+  it("passes a valid clientRequestId on as the request key, and drops an invalid one", async () => {
+    const user = { username: "staff", name: "Staff", role: "Operator" };
+    mocks.hasMenuPermission.mockResolvedValue({ user, allowed: true });
+    mocks.runReceiveBatch.mockResolvedValue({ success: true });
+    const items = [{ itemId: "CHEM-R-001", lotNo: "L1", qty: 1 }];
+
+    await POST(receiveRequest({ body: JSON.stringify({ batchItems: items, clientRequestId: "key-1" }) }));
+    expect(mocks.runReceiveBatch).toHaveBeenLastCalledWith(items, user, expect.any(Object), { mode: "legacy" }, { requestKey: "key-1" });
+
+    await POST(receiveRequest({ body: JSON.stringify({ batchItems: items, clientRequestId: 123 }) }));
+    expect(mocks.runReceiveBatch).toHaveBeenLastCalledWith(items, user, expect.any(Object), { mode: "legacy" }, { requestKey: null });
   });
 
   it("returns 400 VALIDATION_FAILED when batchItems is missing or empty", async () => {

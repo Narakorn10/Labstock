@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { cartFingerprint, createRequestKeyHolder } from '@/lib/client-request-key';
 import Link from 'next/link';
 import Modal from '@/components/modal';
 import QtyStepper from '@/components/mobile/qty-stepper';
@@ -96,6 +97,8 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const cartRef = useRef<MobileCartItem[]>([]);
   // Guards against double-tapping submit while the request is in flight.
   const submittingRef = useRef(false);
+  // One key per confirm attempt: a retry of the same cart reuses it, so the server never changes stock twice.
+  const requestKeyRef = useRef(createRequestKeyHolder());
 
   const isReceive = mode === 'receive';
 
@@ -506,6 +509,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             pin: approverPin.trim(),
             lineIdToken,
             batchItems: validItems,
+            clientRequestId: requestKeyRef.current.keyFor(cartFingerprint(mode, validItems)),
           }),
         });
 
@@ -513,6 +517,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
         if (!response.ok) {
           throw new Error(result.error || 'ส่งรายการไม่สำเร็จ');
         }
+        requestKeyRef.current.reset();
 
         setFeedback({
           type: 'success',

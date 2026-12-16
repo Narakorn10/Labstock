@@ -2,6 +2,7 @@
 
 import { formatNewLotReceivedNotice } from '@/lib/new-lot-notice';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { cartFingerprint, createRequestKeyHolder } from '@/lib/client-request-key';
 import { useAuth } from '@/components/auth-provider';
 import { apiClient, BarcodePattern, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
@@ -47,6 +48,9 @@ export default function ReceivePage() {
   const [activateError, setActivateError] = useState<ApiErrorInfo | null>(null);
   const canActivate = user?.role === 'Admin' || user?.role === 'Manager';
   const cartIdRef = useRef(0);
+  const submittingRef = useRef(false);
+  // One key per confirm attempt: a retry of the same cart reuses it, so the server never adds stock twice.
+  const requestKeyRef = useRef(createRequestKeyHolder());
 
   const createCartId = (itemId: string) => {
     cartIdRef.current += 1;
@@ -239,11 +243,14 @@ export default function ReceivePage() {
       setFeedback({ type: 'error', msg: 'กรุณาระบุจำนวนที่ต้องการรับเข้า (ต้องมากกว่า 0)' });
       return;
     }
+    if (submittingRef.current) return;
+    submittingRef.current = true;
 
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const result = await apiClient.receiveBatch(validItems);
+      const result = await apiClient.receiveBatch(validItems, requestKeyRef.current.keyFor(cartFingerprint('receive', validItems)));
+      requestKeyRef.current.reset();
       const newLotNotice = formatNewLotReceivedNotice(result.newLots ?? []);
       setFeedback({ type: 'success', msg: `บันทึกรายการรับน้ำยาเข้าคลังเรียบร้อยแล้ว${newLotNotice ? ` — ${newLotNotice}` : ''}` });
       setCart([]);
@@ -253,6 +260,7 @@ export default function ReceivePage() {
       setSubmitError(parseApiError(err, 'บันทึกรายการไม่สำเร็จ'));
       } finally {
       setSubmitting(false);
+      submittingRef.current = false;
       }
   };
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { cartFingerprint, createRequestKeyHolder } from "@/lib/client-request-key";
 import Image from "next/image";
 import liff from "@line/liff";
 import {
@@ -104,6 +105,8 @@ export default function LiffDispenseWorkflow() {
 
   const cartRef = useRef<MobileCartItem[]>([]);
   const submittingRef = useRef<boolean>(false);
+  // One key per confirm attempt: a retry of the same cart reuses it, so the server never changes stock twice.
+  const requestKeyRef = useRef(createRequestKeyHolder());
 
   const commitCart = (next: MobileCartItem[]) => {
     cartRef.current = next;
@@ -482,6 +485,7 @@ export default function LiffDispenseWorkflow() {
           pin: approverPin.trim(),
           lineIdToken: idToken,
           batchItems: validItems,
+          clientRequestId: requestKeyRef.current.keyFor(cartFingerprint("dispense", validItems)),
         }),
       });
 
@@ -489,6 +493,7 @@ export default function LiffDispenseWorkflow() {
       if (!response.ok) {
         throw new Error(result.error || "ส่งรายการไม่สำเร็จ");
       }
+      requestKeyRef.current.reset();
 
       setFeedback({
         type: "success",
