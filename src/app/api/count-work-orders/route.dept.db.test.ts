@@ -121,3 +121,34 @@ describe("count work-order routes with a department scope", () => {
     expect(JSON.parse(text).code).toBe("INTERNAL_ERROR");
   });
 });
+
+describe("editing an order that can no longer be dispensed", () => {
+  const items = [{ itemId: "MB-000001", countedQty: 3 }];
+  const create = async () => (await (await save([{ itemId: "MB-000001", countedQty: 4 }])).json() as { id: number }).id;
+
+  it("PATCH refuses an order from an earlier week and leaves it open", async () => {
+    const id = await create();
+    await sql.db.exec("UPDATE count_work_orders SET updated_at = NOW() - INTERVAL '8 days'");
+
+    const response = await patch(id, items);
+
+    expect(response.status).toBe(409);
+    expect((await response.json() as { code: string }).code).toBe("COUNT_ORDER_EXPIRED");
+    expect(await rows("SELECT status FROM count_work_orders")).toEqual([{ status: "OPEN" }]);
+  });
+
+  it("PATCH says the items were already refilled instead of reporting changed stock", async () => {
+    const id = await create();
+    // A leftover order: the same item was dispensed by an earlier, closed order of this owner this week.
+    await sql.db.exec(`
+      WITH o AS (INSERT INTO count_work_orders (owner_username, job_type, status, department_id) VALUES ('ownerb', 'Routine', 'CONFIRMED', ${DEPT_B}) RETURNING id),
+      i AS (INSERT INTO count_work_order_items (work_order_id, item_id, required_qty) SELECT id, 'MB-000001', 0 FROM o RETURNING id)
+      INSERT INTO count_work_order_allocations (work_order_item_id, inventory_id, qty) SELECT id, 1, 6 FROM i;
+    `);
+
+    const response = await patch(id, items);
+
+    expect(response.status).toBe(409);
+    expect((await response.json() as { code: string }).code).toBe("COUNT_NOTHING_TO_DISPENSE");
+  });
+});

@@ -75,7 +75,7 @@ const refillOf = async (start: string, end: string, itemId?: string) => (await g
 describe("getRefillInRange on real work orders", () => {
   it("save + confirm: the refill equals the refill logs and lands in the 7 days before today", async () => {
     const saved = await saveCountWorkOrder(owner, "Routine", [{ itemId: R1, countedQty: 4 }], ONE_B);
-    await confirmCountWorkOrder(owner, saved.id, [{ itemId: R1, inventoryId: 1, qty: 6 }], audit, ONE_B);
+    await confirmCountWorkOrder(owner, saved.id!, [{ itemId: R1, inventoryId: 1, qty: 6 }], audit, ONE_B);
 
     const today = bangkokToday();
     const found = await refillOf(addDays(today, -7), today, R1);
@@ -88,8 +88,8 @@ describe("getRefillInRange on real work orders", () => {
 
   it("save two items, confirm one, cancel the order: only the confirmed item counts, equal to the refill logs", async () => {
     const saved = await saveCountWorkOrder(owner, "Routine", [{ itemId: R1, countedQty: 4 }, { itemId: R2, countedQty: 3 }], ONE_B);
-    await confirmCountWorkOrder(owner, saved.id, [{ itemId: R1, inventoryId: 1, qty: 6 }], audit, ONE_B);
-    await cancelCountWorkOrder(owner, saved.id, ONE_B);
+    await confirmCountWorkOrder(owner, saved.id!, [{ itemId: R1, inventoryId: 1, qty: 6 }], audit, ONE_B);
+    await cancelCountWorkOrder(owner, saved.id!, ONE_B);
 
     expect((await rows<{ status: string }>("SELECT status FROM count_work_orders"))[0].status).toBe("CANCELLED");
     const today = bangkokToday();

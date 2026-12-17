@@ -7,7 +7,7 @@ vi.mock("./db", async () => {
 });
 
 import dbSql from "./db";
-import { confirmCountWorkOrder, CountConfirmError, saveCountWorkOrder } from "./count-work-orders";
+import { cancelCountWorkOrder, confirmCountWorkOrder, CountConfirmError, getCountWorkOrder, listCountWorkOrders, saveCountWorkOrder } from "./count-work-orders";
 
 const sql = dbSql as unknown as PgliteSql;
 const owner = { username: "u1", name: "Tester", role: "User" };
@@ -47,9 +47,11 @@ async function seedOrder() {
     INSERT INTO master_data VALUES ('R1','น้ำยา 1','กล่อง',10,'เคมี'), ('R2','น้ำยา 2','กล่อง',10,'เคมี'), ('R3','น้ำยา 3','กล่อง',10,'เคมี');
     INSERT INTO inventory (item_id, lot_no, quantity) VALUES ('R1','L1',100), ('R2','L2',100), ('R3','L3',100);
   `);
-  return saveCountWorkOrder(owner, "เคมี", [
+  const saved = await saveCountWorkOrder(owner, "เคมี", [
     { itemId: "R1", countedQty: 4 }, { itemId: "R2", countedQty: 6 }, { itemId: "R3", countedQty: 7 },
   ], { mode: "legacy" });
+  if (saved.id === null) throw new Error("seed: no order was created");
+  return { ...saved, id: saved.id };
 }
 
 const alloc = (itemId: string, inventoryId: number, qty: number) => ({ itemId, inventoryId, qty });
@@ -216,13 +218,13 @@ describe("count work orders restart every week", () => {
     expect(saved.alreadyDispensed).toEqual([]);
     expect(saved.savedCount).toBe(3);
     expect(await status(id)).toBe("CANCELLED");
-    expect(await status(saved.id)).toBe("OPEN");
+    expect(await status(saved.id!)).toBe("OPEN");
     const closeAudit = (await sql.db.query<{ actor_username: string; after_data: { reason?: string } }>(
       "SELECT actor_username, after_data FROM count_work_order_audit WHERE work_order_id = $1 AND action = 'AUTO_CLOSED_NEW_WEEK'", [id])).rows;
     expect(closeAudit).toHaveLength(1);
     expect(closeAudit[0].after_data.reason).toBeTruthy();
 
-    const result = await confirmCountWorkOrder(owner, saved.id, [alloc("R1", 1, 6)], audit, legacy);
+    const result = await confirmCountWorkOrder(owner, saved.id!, [alloc("R1", 1, 6)], audit, legacy);
     expect(result.dispensed.map((item) => item.itemId)).toEqual(["R1"]);
     expect(await stock()).toBe("R1=88,R2=100,R3=100");
   });
@@ -254,7 +256,7 @@ describe("the same reagent is not refilled twice in one week from different acco
     const second = await saveCountWorkOrder(other, "เคมี", counts(4, 6, 7), legacy);
     expect(second.id).not.toBe(id);
 
-    const error = failure(await confirmCountWorkOrder(other, second.id, [alloc("R1", 1, 6)], audit, legacy).catch((e) => e));
+    const error = failure(await confirmCountWorkOrder(other, second.id!, [alloc("R1", 1, 6)], audit, legacy).catch((e) => e));
     expect(reasons(error.failed)).toBe("R1:ALREADY_REFILLED");
     expect(error.failed[0].refilledOrderId).toBe(id);
     expect(Number.isNaN(Date.parse(String(error.failed[0].refilledAt)))).toBe(false);
@@ -265,7 +267,7 @@ describe("the same reagent is not refilled twice in one week from different acco
   it("still refills the other items of the second order and reports the refused one", async () => {
     await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 6)], audit, legacy);
     const second = await saveCountWorkOrder(other, "เคมี", counts(4, 6, 7), legacy);
-    const result = await confirmCountWorkOrder(other, second.id, [alloc("R1", 1, 6), alloc("R2", 2, 4)], audit, legacy);
+    const result = await confirmCountWorkOrder(other, second.id!, [alloc("R1", 1, 6), alloc("R2", 2, 4)], audit, legacy);
     expect(result.dispensed.map((item) => item.itemId)).toEqual(["R2"]);
     expect(reasons(result.failed)).toBe("R1:ALREADY_REFILLED");
     expect(await stock()).toBe("R1=94,R2=96,R3=100");
@@ -275,7 +277,7 @@ describe("the same reagent is not refilled twice in one week from different acco
     await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 6)], audit, legacy);
     await makeLastWeek(id);
     const second = await saveCountWorkOrder(other, "เคมี", counts(4, 6, 7), legacy);
-    const result = await confirmCountWorkOrder(other, second.id, [alloc("R1", 1, 6)], audit, legacy);
+    const result = await confirmCountWorkOrder(other, second.id!, [alloc("R1", 1, 6)], audit, legacy);
     expect(result.dispensed.map((item) => item.itemId)).toEqual(["R1"]);
     expect(await stock()).toBe("R1=88,R2=100,R3=100");
   });
@@ -284,7 +286,7 @@ describe("the same reagent is not refilled twice in one week from different acco
     const second = await saveCountWorkOrder(other, "เคมี", counts(4, 6, 7), legacy);
     const outcomes = await Promise.all([
       confirmCountWorkOrder(owner, id, [alloc("R1", 1, 6)], audit, legacy).catch((e) => e),
-      confirmCountWorkOrder(other, second.id, [alloc("R1", 1, 6)], audit, legacy).catch((e) => e),
+      confirmCountWorkOrder(other, second.id!, [alloc("R1", 1, 6)], audit, legacy).catch((e) => e),
     ]);
     expect(outcomes.filter((outcome) => outcome instanceof CountConfirmError)).toHaveLength(1);
     expect(await stock()).toBe("R1=94,R2=100,R3=100");
@@ -298,5 +300,103 @@ describe("the same reagent is not refilled twice in one week from different acco
     expect(saved.alreadyDispensedDetails).toHaveLength(1);
     expect(saved.alreadyDispensedDetails[0]).toMatchObject({ itemId: "R2", workOrderId: id });
     expect(Number.isNaN(Date.parse(String(saved.alreadyDispensedDetails[0].refilledAt)))).toBe(false);
+  });
+});
+
+describe("the user retries after a confirm whose response was lost", () => {
+  let id: number;
+  beforeEach(async () => { id = (await seedOrder()).id; });
+  const all = [alloc("R1", 1, 6), alloc("R2", 2, 4), alloc("R3", 3, 3)];
+  const openOrders = async () => Number((await sql.db.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM count_work_orders WHERE status = 'OPEN'")).rows[0].n);
+
+  it("dispenses once when the user retries after the whole order was confirmed", async () => {
+    await confirmCountWorkOrder(owner, id, all, audit, legacy);
+    expect(await status(id)).toBe("CONFIRMED");
+
+    const saved = await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 7), legacy);
+
+    expect(saved.alreadyDispensed.sort()).toEqual(["R1", "R2", "R3"]);
+    expect(await stock()).toBe("R1=94,R2=96,R3=97");
+    expect(await logCount()).toBe(3);
+  });
+
+  it("leaves no empty open order behind after that retry", async () => {
+    await confirmCountWorkOrder(owner, id, all, audit, legacy);
+    const saved = await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 7), legacy);
+    expect(saved.id).toBeNull();
+
+    expect(await openOrders()).toBe(0);
+  });
+
+  it("creates no order and returns no id when every item was already refilled this week", async () => {
+    await confirmCountWorkOrder(owner, id, all, audit, legacy);
+    const saved = await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 7), legacy);
+
+    expect(saved.id).toBeNull();
+    expect(saved.savedCount).toBe(0);
+    expect(saved.alreadyDispensed.sort()).toEqual(["R1", "R2", "R3"]);
+    expect(saved.alreadyDispensedDetails.every((entry) => entry.workOrderId === id)).toBe(true);
+  });
+
+  it("still opens an order for an item that was not refilled yet and reports the others as refilled", async () => {
+    await sql.db.exec(`INSERT INTO master_data VALUES ('R4','น้ำยา 4','กล่อง',10,'เคมี'); INSERT INTO inventory (item_id, lot_no, quantity) VALUES ('R4','L4',100);`);
+    await confirmCountWorkOrder(owner, id, all, audit, legacy);
+    const saved = await saveCountWorkOrder(owner, "เคมี", [...counts(4, 6, 7), { itemId: "R4", countedQty: 5 }], legacy);
+
+    expect(saved.id).not.toBeNull();
+    expect(saved.id).not.toBe(id);
+    expect(saved.savedCount).toBe(1);
+    expect(saved.alreadyDispensed.sort()).toEqual(["R1", "R2", "R3"]);
+    expect(await openOrders()).toBe(1);
+  });
+
+  it("does not reopen an item refilled in an earlier week", async () => {
+    await confirmCountWorkOrder(owner, id, all, audit, legacy);
+    await makeLastWeek(id);
+    const saved = await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 7), legacy);
+
+    expect(saved.id).not.toBeNull();
+    expect(saved.savedCount).toBe(3);
+    expect(saved.alreadyDispensed).toEqual([]);
+  });
+});
+
+describe("an open order left over from an earlier week is read-only", () => {
+  let id: number;
+  beforeEach(async () => { id = (await seedOrder()).id; });
+
+  it("refuses to dispense from it, with its own error code, and changes nothing", async () => {
+    await makeLastWeek(id);
+    const error = await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 6)], audit, legacy).catch((e) => e);
+
+    expect(error.code).toBe("COUNT_ORDER_EXPIRED");
+    expect(await stock()).toBe("R1=100,R2=100,R3=100");
+    expect(await logCount()).toBe(0);
+    expect(await status(id)).toBe("OPEN");
+  });
+
+  it("does not block counting and dispensing the same reagent this week", async () => {
+    await makeLastWeek(id);
+    await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 6)], audit, legacy).catch(() => undefined);
+    const saved = await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 7), legacy);
+    const result = await confirmCountWorkOrder(owner, saved.id!, [alloc("R1", 1, 6)], audit, legacy);
+
+    expect(result.dispensed.map((item) => item.itemId)).toEqual(["R1"]);
+  });
+
+  it("can still be cancelled", async () => {
+    await makeLastWeek(id);
+    await cancelCountWorkOrder(owner, id, legacy);
+    expect(await status(id)).toBe("CANCELLED");
+  });
+
+  it("is marked expired in the list and the detail, and a current order is not", async () => {
+    const flags = async () => ({
+      detail: (await getCountWorkOrder(owner, id, legacy))!.expired,
+      list: (await listCountWorkOrders(owner, legacy))[0].expired,
+    });
+    expect(await flags()).toEqual({ detail: false, list: false });
+    await makeLastWeek(id);
+    expect(await flags()).toEqual({ detail: true, list: true });
   });
 });

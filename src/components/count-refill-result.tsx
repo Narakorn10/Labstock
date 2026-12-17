@@ -51,9 +51,9 @@ function describe(problem: RefillProblem, workOrderId: number | null) {
   const order = orderLabel(workOrderId);
   switch (problem.kind) {
     case "NO_STOCK":
-      return { reason: "ไม่มี Lot ในคลังกลาง", next: `รอรับของเข้าคลังหลัก (หรือแจ้งฝ่ายจัดซื้อ) แล้วเปิด${order} กดยืนยันเบิกอีกครั้ง รายการนี้ยังค้างอยู่ในใบงาน` };
+      return { reason: "ไม่มี Lot ในคลังกลาง", next: `รอรับของเข้าคลังหลัก (หรือแจ้งฝ่ายจัดซื้อ) แล้วเปิด${order} กดยืนยันเบิกอีกครั้งภายในสัปดาห์นี้ (หลังจากนั้นต้องนับใหม่)` };
     case "PARTIAL_STOCK":
-      return { reason: `คลังกลางมี ${problem.available ?? 0} จากที่ต้องเบิก ${problem.requiredQty ?? "-"}`, next: `ระบบเบิกเฉพาะรายการที่ครบ รอรับของเพิ่มแล้วเปิด${order} กดยืนยันเบิกอีกครั้ง` };
+      return { reason: `คลังกลางมี ${problem.available ?? 0} จากที่ต้องเบิก ${problem.requiredQty ?? "-"}`, next: `ระบบเบิกเฉพาะรายการที่ครบ รอรับของเพิ่มแล้วเปิด${order} กดยืนยันเบิกอีกครั้งภายในสัปดาห์นี้ (หลังจากนั้นต้องนับใหม่)` };
     case "INSUFFICIENT":
       return { reason: `Lot ถูกเบิกไปก่อนหน้า เหลือ ${problem.available ?? 0} จากที่ต้องเบิก ${problem.requiredQty ?? "-"}`, next: `เปิด${order} กด "โหลด Lot ล่าสุด" แล้วยืนยันอีกครั้ง` };
     case "LOT_INVALID":
