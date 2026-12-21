@@ -11,7 +11,9 @@ import { formatFirstUseNotice, type NewLotNotice } from '@/lib/new-lot-notice';
 import ScanQueueList from '@/components/mobile/scan-queue-list';
 import { BarcodePattern, BarcodePatternV2Runtime, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
-import { applyDispenseScan, formatDoneLabel, summarizeCart, todayInBangkok, undoScanUnit } from '@/lib/dispense-scan';
+import { addScanUnit,
+  applyDispenseScan,
+  scanSuccessMessage, formatDoneLabel, summarizeCart, todayInBangkok, undoScanUnit } from '@/lib/dispense-scan';
 import { reconcileCartWithLots } from '@/lib/dispense-lots';
 import { primeScanAudio } from '@/lib/scan-audio';
 import { formatThaiDate } from '@/lib/thai-date';
@@ -348,7 +350,9 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
 
       return {
         status: result.warnings.length > 0 ? 'warn' : 'ok',
-        message: result.warnings[0]?.text,
+        message: result.warnings.length > 0
+          ? `${scanSuccessMessage(result.row)} · ${result.warnings[0].text}`
+          : scanSuccessMessage(result.row),
       };
     },
     [commitCart, patterns, reagents, v2Patterns]
@@ -380,6 +384,21 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   };
 
   // Drops one unit of a scanned row (the "−" button in the scan list).
+
+  // Adds one unit of a scanned row (the "+1" button): same-lot bottles share one barcode.
+  const incrementScanRow = (cartId: string) => {
+    const result = addScanUnit(cartRef.current, cartId);
+    if (!result.ok) return;
+    commitCart(result.cart);
+    setLastScan((current) => (current?.cartId === cartId ? current : {
+      cartId: result.row.cartId,
+      name: result.row.name,
+      lotNo: result.row.lotNo,
+      expDate: result.row.expDate,
+      unit: result.row.unit,
+      warnings: [],
+    }));
+  };
   const decrementScanRow = (cartId: string) => {
     const nextCart = undoScanUnit(cartRef.current, cartId);
     commitCart(nextCart);
@@ -915,6 +934,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
                 highlightCartId={lastScan?.cartId ?? null}
                 highlightWarnings={lastScan?.warnings ?? []}
                 onDecrement={decrementScanRow}
+              onIncrement={incrementScanRow}
               />
             }
             doneLabel={formatDoneLabel(summarizeCart(cart))}

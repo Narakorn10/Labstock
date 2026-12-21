@@ -112,6 +112,28 @@ export function undoScanUnit<R extends { cartId: string; qty: number }>(cart: R[
   return cart.map((item, i) => (i === index ? { ...item, qty: item.qty - 1 } : item));
 }
 
+/** Adds one unit to a scanned row (the "+1" button), never past the lot stock. */
+export function addScanUnit<R extends DispenseCartRowBase>(
+  cart: R[],
+  cartId: string,
+): { ok: true; cart: R[]; row: R } | { ok: false; text: string } {
+  const index = cart.findIndex((row) => row.cartId === cartId);
+  if (index === -1) return { ok: false, text: "ไม่พบรายการนี้ในตะกร้า" };
+
+  const row = cart[index];
+  if (row.maxQty !== undefined && row.qty >= row.maxQty) {
+    return { ok: false, text: `${row.name} ล็อต ${row.lotNo} เบิกครบ ${row.maxQty} ${row.unit} ตามสต็อกแล้ว` };
+  }
+
+  const updated = { ...row, qty: row.qty + 1 } as R;
+  return { ok: true, cart: cart.map((item, i) => (i === index ? updated : item)), row: updated };
+}
+
+/** Line shown under the camera after a counted scan, so the user sees what was added. */
+export function scanSuccessMessage(row: { name: string; lotNo: string; qty: number; unit: string }): string {
+  return `✓ ${row.name} ล็อต ${row.lotNo || "-"} — รวม ${row.qty} ${row.unit}`;
+}
+
 /** Counts non-empty cart rows and total units. */
 export function summarizeCart(cart: { qty: number }[]): { rows: number; units: number } {
   let rows = 0;

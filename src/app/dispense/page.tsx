@@ -10,7 +10,9 @@ import type { ScanOutcome } from '@/components/qr-scanner';
 import ScanQueueList from '@/components/mobile/scan-queue-list';
 import { reconcileCartWithLots } from '@/lib/dispense-lots';
 import {
+  addScanUnit,
   applyDispenseScan,
+  scanSuccessMessage,
   formatDoneLabel,
   summarizeCart,
   todayInBangkok,
@@ -244,7 +246,9 @@ export default function DispensePage() {
 
     return {
       status: result.warnings.length > 0 ? 'warn' : 'ok',
-      message: result.warnings[0]?.text,
+      message: result.warnings.length > 0
+        ? `${scanSuccessMessage(result.row)} · ${result.warnings[0].text}`
+        : scanSuccessMessage(result.row),
     };
   };
 
@@ -345,6 +349,21 @@ export default function DispensePage() {
   };
 
   // Drops one unit of a scanned row (the "−" button in the scan list).
+
+  // Adds one unit of a scanned row (the "+1" button): same-lot bottles share one barcode.
+  const incrementScanRow = (cartId: string) => {
+    const result = addScanUnit(cartRef.current, cartId);
+    if (!result.ok) return;
+    commitCart(result.cart);
+    setLastScan((current) => (current?.cartId === cartId ? current : {
+      cartId: result.row.cartId,
+      name: result.row.name,
+      lotNo: result.row.lotNo,
+      expDate: result.row.expDate,
+      unit: result.row.unit,
+      warnings: [],
+    }));
+  };
   const decrementScanRow = (cartId: string) => {
     const nextCart = undoScanUnit(cartRef.current, cartId);
     commitCart(nextCart);
@@ -666,6 +685,7 @@ export default function DispensePage() {
               highlightCartId={lastScan?.cartId ?? null}
               highlightWarnings={lastScan?.warnings ?? []}
               onDecrement={decrementScanRow}
+              onIncrement={incrementScanRow}
             />
           }
           doneLabel={formatDoneLabel(summarizeCart(cart))}
