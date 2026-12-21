@@ -18,7 +18,7 @@ export interface ScanDedupe {
   reset(): void;
 }
 
-const DEFAULT_QUIET_MS = 1200;
+const DEFAULT_QUIET_MS = 600;
 /** A duplicate read this long after the accepted scan gets one hint. */
 const DEFAULT_HINT_AFTER_MS = 800;
 /** Drop per-code entries last seen longer than this, to keep the map bounded. */

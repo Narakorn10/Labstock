@@ -10,13 +10,13 @@ describe("scan dedupe", () => {
   it("does not count the same code inside the quiet window", () => {
     const dedupe = createScanDedupe();
     expect(dedupe.accept("R-001", 0)).toBe(true);
-    expect(dedupe.accept("R-001", 1199)).toBe(false);
+    expect(dedupe.accept("R-001", 599)).toBe(false);
   });
 
   it("counts again at exactly the quiet boundary", () => {
     const dedupe = createScanDedupe();
     expect(dedupe.accept("R-001", 0)).toBe(true);
-    expect(dedupe.accept("R-001", 1200)).toBe(true);
+    expect(dedupe.accept("R-001", 600)).toBe(true);
   });
 
   it("counts a bottle held in frame for 5s only once", () => {
@@ -31,7 +31,7 @@ describe("scan dedupe", () => {
   it("counts again once the code has been gone longer than quietMs", () => {
     const dedupe = createScanDedupe();
     expect(dedupe.accept("R-001", 0)).toBe(true);
-    expect(dedupe.accept("R-001", 1300)).toBe(true);
+    expect(dedupe.accept("R-001", 700)).toBe(true);
   });
 
   it("counts two codes read alternately only once each", () => {
@@ -134,5 +134,16 @@ describe("scan dedupe check (duplicate hint)", () => {
     const dedupe = createScanDedupe();
     expect(dedupe.accept("R-001", 0)).toBe(true);
     expect(dedupe.check("R-001", 100)).toBe("duplicate");
+  });
+});
+
+describe("scan dedupe default window", () => {
+  it("counts the next same-lot bottle 0.7 s after the previous one left the frame", () => {
+    const dedupe = createScanDedupe();
+    // bottle 1 held in frame, read every 100 ms
+    expect(dedupe.accept("LOT-1", 0)).toBe(true);
+    for (let t = 100; t <= 1000; t += 100) expect(dedupe.accept("LOT-1", t)).toBe(false);
+    // bottle swapped: no reads for 700 ms, then the same barcode again
+    expect(dedupe.accept("LOT-1", 1700)).toBe(true);
   });
 });
