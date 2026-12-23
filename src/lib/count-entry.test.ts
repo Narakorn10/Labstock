@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL, inGroup, machineGroups, nextPendingId, parseCountInput, splitByUse, stepCount, typeCount, typeGroups } from "./count-entry";
+import { inGroup, keepAvailable, machineGroups, nextPendingId, parseCountInput, splitByUse, stepCount, toggle, typeCount, typeGroups } from "./count-entry";
 
 const items = [
   { itemId: "a", machineType: "AU 5800", reagentType: "Chemistry" },
@@ -15,12 +15,19 @@ describe("groups", () => {
   it("counts progress per machine and per type", () => {
     expect(machineGroups(items, new Set(["a"]))).toEqual([
       { key: "AU 5800", counted: 1, total: 2 }, { key: "DXI 800", counted: 0, total: 1 }, { key: "อื่นๆ", counted: 0, total: 1 }]);
-    expect(typeGroups(items, "DXI 800", new Set())).toEqual([{ key: "Calibrator", counted: 0, total: 1 }]);
+    expect(typeGroups(items, ["DXI 800"], new Set())).toEqual([{ key: "Calibrator", counted: 0, total: 1 }]);
+    expect(typeGroups(items, ["AU 5800", "DXI 800"], new Set(["c"]))).toEqual([{ key: "Calibrator", counted: 1, total: 2 }, { key: "Chemistry", counted: 0, total: 1 }]);
   });
   it("filters by machine and type", () => {
-    expect(items.filter((i) => inGroup(i, "AU 5800", "Calibrator")).map((i) => i.itemId)).toEqual(["b"]);
-    expect(items.filter((i) => inGroup(i, ALL, ALL))).toHaveLength(4);
-    expect(inGroup(items[3], "อื่นๆ", ALL)).toBe(true);
+    expect(items.filter((i) => inGroup(i, ["AU 5800"], ["Calibrator"])).map((i) => i.itemId)).toEqual(["b"]);
+    expect(items.filter((i) => inGroup(i, ["AU 5800", "DXI 800"], ["Calibrator", "Chemistry"])).map((i) => i.itemId)).toEqual(["a", "b", "c"]);
+    expect(items.filter((i) => inGroup(i, [], []))).toHaveLength(4);
+    expect(inGroup(items[3], ["อื่นๆ"], [])).toBe(true);
+  });
+  it("selects several choices at once and drops those that no longer exist", () => {
+    expect(toggle(["a"], "b")).toEqual(["a", "b"]);
+    expect(toggle(["a", "b"], "a")).toEqual(["b"]);
+    expect(keepAvailable(["Cup", "Calibrator"], [{ key: "Calibrator", counted: 0, total: 1 }])).toEqual(["Calibrator"]);
   });
 });
 

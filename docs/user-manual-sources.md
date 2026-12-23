@@ -157,9 +157,9 @@
 |---|---|
 | เมนู "Stock Count (นับ)" / หัวข้อ "นับสต็อกหน้างาน" / "รอบนับ <วันที่>" / "นับแล้ว n / N รายการ" | `src/lib/menu-config.ts:57`, `src/app/count/page.tsx:317,327-328` |
 | จุดประสงค์: นับจริง แล้วคำนวณการเบิกเติมจากเป้าหมายรายสัปดาห์ | `src/app/count/page.tsx:318` |
-| เลือกเครื่อง/ชนิด, นับแล้ว/ทั้งหมด, ช่องค้นหา (ค้นทุกกลุ่ม), ตัวกรอง ประเภทงาน/บริษัท | `count/page.tsx` (`GroupChips`, `filteredItems`), `src/lib/count-entry.ts` |
+| เลือกเครื่อง/ชนิด, นับแล้ว/ทั้งหมด, ช่องค้นหา (ค้นทุกกลุ่ม), ตัวกรอง ประเภทงาน/บริษัท | `src/components/count-filter-dialog.tsx`, `count/page.tsx` (`filterSections`, `filteredItems`), `src/lib/count-entry.ts` |
 | น้ำยาที่นับใน 60 วัน / เบิกระหว่างทำงาน / "เพิ่มน้ำยาที่จะนับ" | `count/page.tsx` (`lists`), `count-work-orders.ts` (`listRecentlyCountedItems`) |
-| ช่องจำนวน, −/+, "ครบตามเป้า", เตือนเกินเป้า, รับเฉพาะจำนวนเต็ม | `src/components/count-entry-control.tsx`, `count-entry.ts` (`parseCountInput`) |
+| ช่องจำนวน, −/+, "มีครบ …" (กดสองครั้ง), เตือนเกินเป้า, รับเฉพาะจำนวนเต็ม | `src/components/count-entry-control.tsx`, `count-entry.ts` (`parseCountInput`) |
 | สูตรเติม = เป้าหมาย − ที่นับ (ต่ำสุด 0) และรายการที่ว่างไม่คำนวณ | `count/page.tsx:83,209,305-308` |
 | ป้ายแถว "เติมสต็อกแล้ว" / ปุ่ม "เบิกเติม …" / "สต็อกหน้างานพอใช้" / "รอนับรายการนี้" | `count/page.tsx:309-312` |
 | คอลัมน์ คงเหลือคลังกลาง / เป้าหมาย / นับได้จริง / ส่วนต่าง | `count/page.tsx:343-347` |

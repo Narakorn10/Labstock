@@ -1,6 +1,5 @@
 // Entry helpers of the bench count page: what is shown (machine, then type) and how a number is typed.
 
-export const ALL = "ALL";
 export const OTHER = "อื่นๆ";
 const MAX_COUNT = 9999;
 
@@ -18,7 +17,7 @@ export function splitByUse<T extends { itemId: string }>(items: T[], recentlyCou
   };
 }
 
-function groupBy(items: GroupItem[], key: (item: GroupItem) => string, counted: ReadonlySet<string>): Group[] {
+export function groupBy<T extends { itemId: string }>(items: T[], key: (item: T) => string, counted: ReadonlySet<string>): Group[] {
   const groups = new Map<string, Group>();
   for (const item of items) {
     const group = groups.get(key(item)) ?? { key: key(item), counted: 0, total: 0 };
@@ -31,12 +30,18 @@ function groupBy(items: GroupItem[], key: (item: GroupItem) => string, counted: 
 
 export const machineGroups = (items: GroupItem[], counted: ReadonlySet<string>) => groupBy(items, (item) => keyOf(item.machineType), counted);
 
-export const typeGroups = (items: GroupItem[], machine: string, counted: ReadonlySet<string>) =>
-  groupBy(items.filter((item) => inGroup(item, machine, ALL)), (item) => keyOf(item.reagentType), counted);
+/** Types found in the chosen machines (no machine chosen = all of them). */
+export const typeGroups = (items: GroupItem[], machines: string[], counted: ReadonlySet<string>) =>
+  groupBy(items.filter((item) => inGroup(item, machines, [])), (item) => keyOf(item.reagentType), counted);
 
-export function inGroup(item: GroupItem, machine: string, type: string): boolean {
-  return (machine === ALL || keyOf(item.machineType) === machine) && (type === ALL || keyOf(item.reagentType) === type);
+/** Matches any chosen machine and any chosen type. An empty choice means all. */
+export function inGroup(item: GroupItem, machines: string[], types: string[]): boolean {
+  return (!machines.length || machines.includes(keyOf(item.machineType))) && (!types.length || types.includes(keyOf(item.reagentType)));
 }
+
+export const toggle = (selected: string[], key: string) => selected.includes(key) ? selected.filter((other) => other !== key) : [...selected, key];
+
+export const keepAvailable = (selected: string[], groups: Group[]) => selected.filter((key) => groups.some((group) => group.key === key));
 
 /** null means "not a count": decimals, signs, a barcode scanned into the box. */
 export function parseCountInput(raw: string): number | "" | null {

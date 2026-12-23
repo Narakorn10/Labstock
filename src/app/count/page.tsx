@@ -11,6 +11,7 @@ import {
   ClipboardList,
   Loader2,
   Search,
+  SlidersHorizontal,
   ShoppingCart,
   Smile,
   Trash2,
@@ -18,12 +19,12 @@ import {
 } from "lucide-react";
 import Modal from "@/components/modal";
 import CountRefillResult, { problemsFromError, problemsFromFailures, type RefillOutcome } from "@/components/count-refill-result";
-import MultiSelect from "@/components/multi-select";
 import { ErrorNotice } from "@/components/error-notice";
+import CountFilterDialog, { type FilterSection } from "@/components/count-filter-dialog";
 import CountEntryControl from "@/components/count-entry-control";
 import RefillLotPicker from "@/components/refill-lot-picker";
 import { bangkokToday } from "@/lib/bangkok-date";
-import { ALL, inGroup, machineGroups, nextPendingId, splitByUse, typeGroups, type Group } from "@/lib/count-entry";
+import { groupBy, inGroup, keepAvailable, machineGroups, nextPendingId, splitByUse, typeGroups } from "@/lib/count-entry";
 import { countStorageKey, parseDrafts, splitByDay, type CountDraft } from "@/lib/count-local-state";
 import { checkRows, defaultRows, expiredQty, usableQty, type LotRow } from "@/lib/refill-allocation";
 import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
@@ -75,6 +76,9 @@ const activeOnly = (items: Reagent[]) => items.filter((item) => item.isActive !=
 const formatCountDay = (day: string) =>
   new Intl.DateTimeFormat("th-TH", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 
+const NO_VENDOR = "ไม่ระบุบริษัท";
+const NO_JOB = "ไม่ระบุงาน";
+
 const isCounted = (item: CountItem) => item.actual !== "" || Boolean(item.refilled);
 
 const buildRefillPreview = (items: CountItem[], today: string): RefillPreview => ({
@@ -94,26 +98,15 @@ const buildRefillPreview = (items: CountItem[], today: string): RefillPreview =>
   }),
 });
 
-function GroupChips({ label, groups, selected, onSelect }: { label: string; groups: Group[]; selected: string; onSelect: (key: string) => void }) {
-  const chip = (active: boolean) => `min-h-11 shrink-0 rounded-[10px] border px-3.5 text-sm font-medium ${active ? "border-ink bg-ink text-white" : "border-line bg-white text-ink hover:bg-gray-50"}`;
-  return (
-    <div role="group" aria-label={label}>
-      <p className="mb-1.5 text-xs text-ink-muted">{label}</p>
-      <div className="flex gap-2 overflow-x-auto pb-1 md:flex-wrap">
-        <button type="button" aria-pressed={selected === ALL} onClick={() => onSelect(ALL)} className={chip(selected === ALL)}>ทั้งหมด</button>
-        {groups.map((group) => <button key={group.key} type="button" aria-pressed={selected === group.key} onClick={() => onSelect(group.key)} className={chip(selected === group.key)}>{group.key} <span className="opacity-70">{group.counted}/{group.total}</span></button>)}
-      </div>
-    </div>
-  );
-}
-
 export default function CountPage() {
   const { user, loading: authLoading } = useAuth();
   const [reagents, setReagents] = useState<CountItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [machine, setMachine] = useState(ALL);
-  const [reagentType, setReagentType] = useState(ALL);
+  /** Filters: several choices each, an empty list means all */
+  const [machines, setMachines] = useState<string[]>([]);
+  const [types, setTypes] = useState<string[]>([]);
+  const [filterOpen, setFilterOpen] = useState(false);
   /** true: show the reagents that are dispensed during work, to start counting one of them */
   const [showExtra, setShowExtra] = useState(false);
   /** Reagents counted for a refill lately; null while unknown, then every reagent is listed */
@@ -122,8 +115,8 @@ export default function CountPage() {
   const [touchedIds, setTouchedIds] = useState<string[]>([]);
   /** Fixed when the page loads: a page left open over the weekend must not write last week's counts into the new week */
   const [storageKey, setStorageKey] = useState<string | null>(null);
-  const [filterJob, setFilterJob] = useState<string[]>(["ALL"]);
-  const [filterVendor, setFilterVendor] = useState<string[]>(["ALL"]);
+  const [filterJob, setFilterJob] = useState<string[]>([]);
+  const [filterVendor, setFilterVendor] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; msg: string } | null>(null);
   const [apiError, setApiError] = useState<ApiErrorInfo | null>(null);
   const [preview, setPreview] = useState<RefillPreview | null>(null);
@@ -199,11 +192,6 @@ export default function CountPage() {
     return () => { cancelled = true; };
   }, [authLoading, user]);
 
-  const categories = useMemo(() => ({
-    jobs: Array.from(new Set(reagents.map((item) => item.jobType).filter(Boolean))).sort(),
-    vendors: Array.from(new Set(reagents.map((item) => item.vendor).filter((vendor): vendor is string => Boolean(vendor)))).sort(),
-  }), [reagents]);
-
   const countedIds = useMemo(() => new Set(reagents.filter(isCounted).map((item) => item.itemId)), [reagents]);
   // Counted for a refill (including anything counted now) and, separately, dispensed during work. The second list ignores
   // today's entries so a row does not jump away while its number is being typed.
@@ -216,20 +204,18 @@ export default function CountPage() {
   }, [reagents, recentIds, touchedIds]);
   const extraIds = useMemo(() => new Set(lists.extra.map((item) => item.itemId)), [lists]);
   const pool = showExtra ? lists.extra : lists.count;
-  const machines = useMemo(() => machineGroups(pool, countedIds), [countedIds, pool]);
-  const types = useMemo(() => typeGroups(pool, machine, countedIds), [countedIds, machine, pool]);
 
   const filteredItems = useMemo(() => {
     const terms = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
     // A search looks through every reagent, whatever group is open.
-    const source = terms.length ? reagents : pool.filter((item) => inGroup(item, machine, reagentType));
+    const source = terms.length ? reagents : pool.filter((item) => inGroup(item, machines, types));
     return source.filter((item) => {
       const searchText = `${item.itemId} ${item.name} ${item.qrCode || ""}`.toLowerCase();
       return terms.every((term) => searchText.includes(term))
-        && (filterJob.includes("ALL") || filterJob.includes(item.jobType))
-        && (filterVendor.includes("ALL") || filterVendor.includes(item.vendor ?? ""));
+        && (!filterJob.length || filterJob.includes(item.jobType || NO_JOB))
+        && (!filterVendor.length || filterVendor.includes(item.vendor || NO_VENDOR));
     });
-  }, [filterJob, filterVendor, machine, pool, reagentType, reagents, search]);
+  }, [filterJob, filterVendor, machines, pool, reagents, search, types]);
 
   const today = bangkokToday();
   const visibleCounted = filteredItems.filter(isCounted).length;
@@ -237,8 +223,16 @@ export default function CountPage() {
   const draftCount = reagents.filter((item) => item.actual !== "").length;
   const refillItems = reagents.filter((item) => item.actual !== "" && item.actual < item.weeklyTarget && !item.refilled);
 
-  const selectMachine = (key: string) => { setMachine(key); setReagentType(ALL); };
-  const toggleExtra = () => { setShowExtra((value) => !value); selectMachine(ALL); };
+  const clearFilters = () => { setMachines([]); setTypes([]); setFilterJob([]); setFilterVendor([]); };
+  const toggleExtra = () => { setShowExtra((value) => !value); clearFilters(); window.scrollTo({ top: 0 }); };
+  const filterSections: FilterSection[] = [
+    { label: "เครื่อง", groups: machineGroups(pool, countedIds), selected: machines, onChange: (next) => { setMachines(next); setTypes((current) => keepAvailable(current, typeGroups(pool, next, countedIds))); } },
+    { label: "ชนิด", groups: typeGroups(pool, machines, countedIds), selected: types, onChange: setTypes },
+    { label: "ประเภทงาน", groups: groupBy(pool, (item) => item.jobType || NO_JOB, countedIds), selected: filterJob, onChange: setFilterJob },
+    { label: "บริษัท", groups: groupBy(pool, (item) => item.vendor || NO_VENDOR, countedIds), selected: filterVendor, onChange: setFilterVendor },
+  ];
+  const activeFilters = filterSections.filter((section) => section.selected.length);
+  const activeCount = activeFilters.reduce((sum, section) => sum + section.selected.length, 0);
 
   // The table and the cards are both in the page (CSS hides one), so the box on screen is the one with a layout parent.
   const focusCount = (itemId: string) => {
@@ -293,8 +287,7 @@ export default function CountPage() {
     setPreview(null);
     setCount(item.itemId, "");
     setSearch(item.itemId);
-    setFilterJob(["ALL"]);
-    setFilterVendor(["ALL"]);
+    clearFilters();
     window.setTimeout(() => focusCount(item.itemId), 100);
   };
 
@@ -452,21 +445,14 @@ export default function CountPage() {
           </div>
           <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-gray-100"><div className="h-full rounded-full bg-ink transition-all" style={{ width: `${progress}%` }} /></div>
 
-          <div className="mt-4 space-y-3">
-            <GroupChips label="เครื่อง" groups={machines} selected={machine} onSelect={selectMachine} />
-            <GroupChips label="ชนิด" groups={types} selected={reagentType} onSelect={setReagentType} />
+          <div className="mt-4 flex gap-2">
+            <div className="relative min-w-0 flex-1"><Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-muted" size={16} strokeWidth={1.5} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="ค้นหารหัส ชื่อ หรือสแกน..." className="min-h-11 w-full rounded-[10px] border border-line bg-white py-[7px] pl-10 pr-10 text-sm outline-none focus:border-gray-400 focus:ring-4 focus:ring-gray-400/10" />{search && <button onClick={() => setSearch("")} className="absolute right-4 top-1/2 -translate-y-1/2 text-ink-muted" aria-label="ล้างคำค้น"><XCircle size={16} /></button>}</div>
+            <button type="button" onClick={() => setFilterOpen(true)} className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[10px] border px-3.5 text-sm font-medium ${activeCount ? "border-ink bg-ink text-white" : "border-line bg-white text-ink hover:bg-gray-50"}`}><SlidersHorizontal size={16} />ตัวกรอง{activeCount ? ` (${activeCount})` : ""}</button>
           </div>
-
-          <div className="mt-4 grid gap-4 md:grid-cols-[1.2fr_1fr_1fr] md:items-end">
-            <div className="relative self-end"><Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-muted" size={16} strokeWidth={1.5} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="ค้นหารหัส ชื่อ หรือสแกน..." className="min-h-[38px] w-full rounded-[10px] border border-line bg-white py-[7px] pl-10 pr-10 text-sm outline-none focus:border-gray-400 focus:ring-4 focus:ring-gray-400/10" />{search && <button onClick={() => setSearch("")} className="absolute right-4 top-1/2 -translate-y-1/2 text-ink-muted" aria-label="ล้างคำค้น"><XCircle size={16} /></button>}</div>
-            <MultiSelect label="ประเภทงาน" options={categories.jobs} selected={filterJob} onChange={setFilterJob} />
-            <MultiSelect label="บริษัท (Vendor)" options={categories.vendors} selected={filterVendor} onChange={setFilterVendor} />
-          </div>
-
-          {lists.extra.length > 0 && <p className="mt-4 text-sm text-gray-600">
-            {showExtra ? "น้ำยาที่เบิกระหว่างทำงาน กรอกยอดนับแล้วบันทึกเพื่อย้ายมาอยู่ในหน้านับ " : `น้ำยาอีก ${lists.extra.length} ตัวเบิกระหว่างทำงาน จึงไม่ต้องนับที่นี่ `}
-            <button type="button" onClick={toggleExtra} className="min-h-11 font-medium text-ink underline underline-offset-4">{showExtra ? "กลับไปน้ำยาที่ต้องนับ" : "เพิ่มน้ำยาที่จะนับ"}</button>
-          </p>}
+          {activeCount > 0 && <div className="mt-2 flex items-center justify-between gap-3 text-sm text-gray-600">
+            <p className="min-w-0 truncate">{search.trim() ? "กำลังค้นหาทุกกลุ่ม" : activeFilters.map((section) => section.selected.join(", ")).join(" · ")}</p>
+            <button type="button" onClick={clearFilters} className="min-h-11 shrink-0 font-medium text-ink underline underline-offset-4">ล้าง</button>
+          </div>}
 
           <div className="mt-5 hidden overflow-x-auto md:block">
             <table className="w-full min-w-[720px] border-separate border-spacing-0 text-left">
@@ -505,19 +491,21 @@ export default function CountPage() {
                   <p className="text-[15px] font-medium text-ink">{item.name}</p>
                   <p className="mt-0.5 text-xs text-ink-muted">{item.itemId}{item.reagentType ? ` · ${item.reagentType}` : ""}{item.jobType ? ` · ${item.jobType}` : ""}</p>
                   {renderCountDay(item)}
-                  <dl className="mt-3 grid grid-cols-2 gap-2">
-                    <div className="rounded-[10px] bg-ground px-3 py-2"><dt className="text-xs text-ink-muted">คงเหลือคลังกลาง</dt><dd className="text-sm font-medium text-ink">{item.quantity} <span className="text-xs font-normal text-ink-muted">{item.unit}</span></dd></div>
-                    <div className="rounded-[10px] bg-ground px-3 py-2"><dt className="text-xs text-ink-muted">เป้าหมาย</dt><dd className="text-sm font-medium text-ink">{item.weeklyTarget || 0} <span className="text-xs font-normal text-ink-muted">{item.unit}</span></dd></div>
-                  </dl>
+                  <p className="mt-1 text-sm text-ink">เป้าหมาย <b>{item.weeklyTarget || 0}</b> {item.unit} · คลังกลาง <b>{item.quantity}</b></p>
                   <div className="mt-3 space-y-3">
                     {renderEntry(item)}
-                    <div className="flex">{renderRefillStatus(item, diff, "min-h-11 w-full justify-center")}</div>
+                    {isCounted(item) && <div className="flex">{renderRefillStatus(item, diff, "min-h-11 w-full justify-center")}</div>}
                   </div>
                 </article>
               );
             })}
           </div>
           {!filteredItems.length && !loading && <div className="py-16 text-center text-ink-muted"><ClipboardList className="mx-auto mb-3 opacity-40" size={48} strokeWidth={1.5} /><p className="text-sm">ไม่พบรายการที่ตรงกับเงื่อนไข</p></div>}
+
+          {lists.extra.length > 0 && <p className="mt-4 text-sm text-gray-600">
+            {showExtra ? "น้ำยาที่เบิกระหว่างทำงาน กรอกยอดนับแล้วบันทึกเพื่อย้ายมาอยู่ในหน้านับ " : `น้ำยาอีก ${lists.extra.length} ตัวเบิกระหว่างทำงาน จึงไม่ต้องนับที่นี่ `}
+            <button type="button" onClick={toggleExtra} className="min-h-11 font-medium text-ink underline underline-offset-4">{showExtra ? "กลับไปน้ำยาที่ต้องนับ" : "เพิ่มน้ำยาที่จะนับ"}</button>
+          </p>}
 
           <div className="sticky bottom-4 z-10 mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-[#fafafa] px-4 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:pb-3.5">
             <div className="flex gap-6 sm:gap-8">
@@ -556,6 +544,7 @@ export default function CountPage() {
         </aside>
       </div>
 
+      <CountFilterDialog isOpen={filterOpen} onClose={() => setFilterOpen(false)} sections={filterSections} resultCount={filteredItems.length} onClear={clearFilters} />
       <Modal isOpen={Boolean(preview)} onClose={() => !submitting && setPreview(null)} title="สรุปรายการก่อนยืนยันเบิก" maxWidth="max-w-4xl">
         {preview && <div className="space-y-5">
           {previewShort > 0 && <div className="flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-800"><AlertTriangle size={20} className="shrink-0" /><p className="text-sm font-bold">สต็อกคลังกลางไม่พอ {previewShort} รายการ ระบบจะเบิกเฉพาะรายการที่ครบ รายการที่ไม่ครบจะค้างไว้ในใบงานให้เบิกภายในสัปดาห์นี้ (หลังจากนั้นต้องนับใหม่)</p></div>}
