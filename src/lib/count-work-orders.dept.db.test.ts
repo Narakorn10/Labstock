@@ -20,6 +20,7 @@ import {
   getCountWorkOrder,
   getFreshLots,
   listCountWorkOrders,
+  listRecentlyCountedItems,
   saveCountWorkOrder,
 } from "./count-work-orders";
 
@@ -154,6 +155,13 @@ describe("reading count work orders with a department scope", () => {
 
     expect(await getCountWorkOrder(manager, Number(aOrder.id), ONE_B)).toBeNull();
     expect(await getCountWorkOrder(manager, Number(aOrder.id), ONE_A)).not.toBeNull();
+  });
+
+  it("recently counted items stay inside the department", async () => {
+    await saveCountWorkOrder(ownerX, "Routine", [{ itemId: "A-000002", countedQty: 4 }], ONE_A);
+    await saveCountWorkOrder(ownerY, "Routine", [{ itemId: "MB-000001", countedQty: 4 }], ONE_B);
+    expect(await listRecentlyCountedItems(ownerY, ONE_A)).toEqual(["A-000002"]);
+    expect(await listRecentlyCountedItems(ownerY, ONE_B)).toEqual(["MB-000001"]);
   });
 
   it("getFreshLots lists only lots of the order's department", async () => {

@@ -392,6 +392,8 @@ export const apiClient = {
   },
 
   listCountWorkOrders: async () => (await instance.get<CountWorkOrderSummary[]>('/api/count-work-orders')).data,
+  /** Reagents counted for a refill in the last 60 days; the rest are dispensed during work. */
+  listRecentlyCountedItems: async () => (await instance.get<string[]>('/api/count-work-orders/recent-items')).data,
   saveCountWorkOrder: async (jobType: string, items: Array<{ itemId: string; countedQty: number }>) =>
     (await instance.post<{ id: number | null; savedCount: number; alreadyDispensed: string[]; alreadyDispensedDetails: Array<{ itemId: string; workOrderId: number; refilledAt: string }> }>('/api/count-work-orders', { jobType, items })).data,
   confirmCountWorkOrder: async (id: number, allocations: Array<{ itemId: string; inventoryId: number; qty: number }>) =>

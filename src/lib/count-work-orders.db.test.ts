@@ -7,7 +7,7 @@ vi.mock("./db", async () => {
 });
 
 import dbSql from "./db";
-import { cancelCountWorkOrder, confirmCountWorkOrder, CountConfirmError, getCountWorkOrder, listCountWorkOrders, saveCountWorkOrder } from "./count-work-orders";
+import { cancelCountWorkOrder, confirmCountWorkOrder, CountConfirmError, getCountWorkOrder, listCountWorkOrders, listRecentlyCountedItems, saveCountWorkOrder } from "./count-work-orders";
 
 const sql = dbSql as unknown as PgliteSql;
 const owner = { username: "u1", name: "Tester", role: "User" };
@@ -398,5 +398,33 @@ describe("an open order left over from an earlier week is read-only", () => {
     expect(await flags()).toEqual({ detail: false, list: false });
     await makeLastWeek(id);
     expect(await flags()).toEqual({ detail: true, list: true });
+  });
+});
+
+describe("count days (real Postgres)", () => {
+  let id: number;
+  beforeEach(async () => { id = (await seedOrder()).id; });
+
+  it("keeps the count time of an item that was not saved again", async () => {
+    await sql.db.exec("UPDATE count_work_order_audit SET created_at = created_at - INTERVAL '2 hours'");
+    const before = await getCountWorkOrder(owner, id, { mode: "legacy" });
+    await saveCountWorkOrder(owner, "เคมี", [{ itemId: "R2", countedQty: 5 }], { mode: "legacy" });
+    const after = await getCountWorkOrder(owner, id, { mode: "legacy" });
+    const at = (order: typeof after, itemId: string) => new Date((order!.items as Array<{ itemId: string; countedAt: string }>).find((item) => item.itemId === itemId)!.countedAt).getTime();
+    expect(at(after, "R1")).toBe(at(before, "R1"));
+    expect(at(after, "R2")).toBeGreaterThan(at(before, "R2"));
+  });
+
+  it("takes the lot the user picked, not the one that expires first", async () => {
+    await sql.db.exec("UPDATE inventory SET exp_date = '2099-01-01' WHERE id = 1; INSERT INTO inventory (id, item_id, lot_no, quantity, exp_date) VALUES (50, 'R1', 'B', 20, '2099-09-01')");
+    await confirmCountWorkOrder(owner, id, [alloc("R1", 50, 6)], audit, { mode: "legacy" });
+    const left = (await sql.db.query<{ id: number; quantity: string }>("SELECT id, quantity FROM inventory WHERE item_id = 'R1' ORDER BY id")).rows;
+    expect(left.map((row) => [Number(row.id), Number(row.quantity)])).toEqual([[1, 100], [50, 14]]);
+    expect((await sql.db.query<{ lot_no: string }>("SELECT lot_no FROM logs")).rows).toEqual([{ lot_no: "B" }]);
+  });
+
+  it("lists the items counted in the last 60 days", async () => {
+    await sql.db.exec("UPDATE count_work_order_items SET created_at = NOW() - INTERVAL '59 days' WHERE item_id = 'R1'; UPDATE count_work_order_items SET created_at = NOW() - INTERVAL '61 days' WHERE item_id = 'R2'");
+    expect(await listRecentlyCountedItems(owner, { mode: "legacy" })).toEqual(["R1", "R3"]);
   });
 });
