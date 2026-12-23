@@ -54,6 +54,18 @@ export async function listCountWorkOrders(user: AuthenticatedUser, scope: Depart
   `;
 }
 
+/** Items anyone in the department put in a count order in the last 60 days: the reagents that are counted for a refill. */
+export async function listRecentlyCountedItems(user: AuthenticatedUser, scope: DepartmentScope): Promise<string[]> {
+  assertLabUser(user);
+  const rows = await sql`
+    SELECT MIN(i.item_id) AS item_id
+    FROM count_work_order_items i JOIN count_work_orders w ON w.id = i.work_order_id
+    WHERE i.created_at >= NOW() - INTERVAL '60 days'${andDept(scope, "w")}
+    GROUP BY LOWER(i.item_id) ORDER BY 1
+  ` as Array<{ item_id: string }>;
+  return rows.map((row) => row.item_id);
+}
+
 export async function saveCountWorkOrder(user: AuthenticatedUser, jobType: string, inputs: CountInput[], scope: DepartmentScope) {
   assertLabUser(user);
   // Mode "all" (viewing every department) cannot write: throws DEPARTMENT_READ_ONLY before any SQL runs.
@@ -166,6 +178,7 @@ export async function getCountWorkOrder(user: AuthenticatedUser, id: number, sco
   if (!orders[0]) return null;
   const items = await sql`
     SELECT i.id, i.item_id AS "itemId", i.name, i.unit, i.weekly_target AS "weeklyTarget", i.counted_qty AS "countedQty", i.required_qty AS "requiredQty", i.revision,
+      (SELECT MAX(au.created_at) FROM count_work_order_audit au WHERE au.work_order_item_id = i.id AND au.action = 'COUNT_SAVED') AS "countedAt",
       NOT EXISTS (SELECT 1 FROM master_data m WHERE LOWER(m.item_id) = LOWER(i.item_id) AND m.is_active = FALSE) AS "isActive",
       COALESCE((SELECT jsonb_agg(jsonb_build_object('inventoryId', a.inventory_id, 'qty', a.qty, 'lotNo', inv.lot_no, 'createdAt', a.created_at) ORDER BY a.id)
         FROM count_work_order_allocations a LEFT JOIN inventory inv ON inv.id = a.inventory_id WHERE a.work_order_item_id = i.id), '[]'::jsonb) AS allocations
