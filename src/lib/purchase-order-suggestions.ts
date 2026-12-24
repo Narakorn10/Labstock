@@ -271,8 +271,8 @@ function normalizeVerificationStatus(value: unknown) {
 function warningForReviewReason(reason: string) {
   const messages: Record<string, string> = {
     NO_DISPENSE_HISTORY: "No recorded usage (dispense, count refill or unrecorded use) was found in the last 60 days.",
-    INSUFFICIENT_DISPENSE_HISTORY: "Usage was recorded on fewer than three days or over less than 21 days, so policy demand was used for projection.",
-    REFILL_HISTORY_UNAVAILABLE: "Count refill or central-count history could not be read, so usage may be understated.",
+    INSUFFICIENT_DISPENSE_HISTORY: "Usage was recorded on fewer than three days or over less than 21 days, so the higher of policy and measured demand was used.",
+    REFILL_HISTORY_UNAVAILABLE: "Count refill or central-count history could not be read, so the higher of policy and measured demand was used.",
     FUTURE_DISPENSE_LOGS_EXCLUDED: "Future-dated dispensing logs were excluded from the live-usage calculation.",
     OPEN_PURCHASE_ORDER_WITHOUT_ETA: "There are committed purchase orders without ETA, so they were not counted in projected arrivals.",
     OVERDUE_OPEN_PURCHASE_ORDER: "There are purchase orders past their expected delivery date that have not been received, so they were excluded from projected arrivals and require review.",
@@ -314,7 +314,6 @@ export function calculateSuggestion(row: SuggestionRow, now = new Date()): Purch
   const liveUsageEligible =
     observedCalendarDays >= LIVE_USAGE_MIN_RECORD_DAYS && observationSpanDays >= LIVE_USAGE_MIN_SPAN_DAYS && usageDailyDemand > 0;
   const confidence: SuggestionConfidence = liveUsageEligible ? "high" : observationSpanDays > 0 ? "low" : "none";
-  const actualDailyDemand = liveUsageEligible ? usageDailyDemand : 0;
   const fallbackMonthlyTarget = weeklyTarget * 4;
   const policyMonthlyTarget = hasApprovedMonthlyTarget
     ? approvedMonthlyTarget
@@ -323,8 +322,12 @@ export function calculateSuggestion(row: SuggestionRow, now = new Date()): Purch
       : theoreticalMonthlyQty !== null
         ? theoreticalMonthlyQty
         : fallbackMonthlyTarget;
-  const monthlyTargetBoxes = liveUsageEligible ? actualDailyDemand * DAYS_PER_MONTH : policyMonthlyTarget;
-  const demandSource = liveUsageEligible
+  // Weak history (too short, or partly unreadable) may understate usage, so it can raise the demand but never lower it.
+  const usageTrusted = liveUsageEligible && row.usage_partial !== true;
+  const measuredMonthly = usageDailyDemand * DAYS_PER_MONTH;
+  const useMeasured = usageTrusted || measuredMonthly > policyMonthlyTarget;
+  const monthlyTargetBoxes = useMeasured ? measuredMonthly : policyMonthlyTarget;
+  const demandSource = useMeasured
     ? "actual_dispense_history"
     : hasApprovedMonthlyTarget
       ? "approved_policy"

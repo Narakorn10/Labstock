@@ -23,22 +23,33 @@ describe("summarizeUsage", () => {
     expect(usage.spanDays).toBe(15);
   });
 
-  it("adds direct dispense to the refill share", () => {
+  it("adds direct dispense up to today on top of the refill share", () => {
     const usage = run({ direct: [direct(20, 7), direct(2, 7)], refills: [count(29, 0), count(1, 28)] })!;
-    expect(usage.dailyDemand).toBeCloseTo(1.5, 5); // (28 + 14) / 28 days
+    expect(usage.dailyDemand).toBeCloseTo(1 + 14 / 30, 5); // refill 28 over 28 days, direct 14 over 30
     expect(usage.recordDays).toBe(3);
     expect(usage.spanDays).toBe(20);
   });
 
-  it("ignores direct dispense after the last count, whose refill is not known yet", () => {
-    const usage = run({ direct: [direct(0, 50)], refills: [count(29, 0), count(1, 28)] })!;
+  it("counts direct dispense made after the last count", () => {
+    const usage = run({ direct: [direct(0, 60)], refills: [count(29, 0), count(1, 28)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(1 + 60 / 30, 5);
+  });
+
+  it.each([14, 15, 29])("does not dilute refills with the %i days since the last count", (last) => {
+    const usage = run({ refills: [0, 1, 2, 3].map((week) => count(last + week * 7, 7)) })!;
     expect(usage.dailyDemand).toBeCloseTo(1, 5);
   });
 
-  it("ends today when the last count is more than 14 days old", () => {
-    const usage = run({ direct: [direct(0, 10)], refills: [count(40, 0), count(20, 20)] })!;
-    // first data day is 40 days ago, window ends today = 41 days, plain average
-    expect(usage.dailyDemand).toBeCloseTo(30 / 41, 5);
+  it("drops refills when the last count is older than 60 days", () => {
+    expect(run({ refills: [count(70, 14)] })).toBeUndefined();
+  });
+
+  it("never divides thin direct history by fewer than 21 days", () => {
+    expect(run({ direct: [direct(0, 21)] })!.dailyDemand).toBeCloseTo(1, 5);
+  });
+
+  it("never divides a first central count by fewer than 21 days", () => {
+    expect(run({ unrecorded: [count(1, 21)] })!.dailyDemand).toBeCloseTo(1, 5);
   });
 
   it("weights the last 30 days at 60% when at least 14 older days exist", () => {
@@ -60,7 +71,7 @@ describe("summarizeUsage", () => {
 
   it("spreads unrecorded central-count shortages the same way", () => {
     const usage = run({ unrecorded: [count(31, 0), count(1, 30)] })!;
-    expect(usage.dailyDemand).toBeGreaterThan(0);
+    expect(usage.dailyDemand).toBeCloseTo(1, 5);
   });
 
   it("matches item ids regardless of case", () => {

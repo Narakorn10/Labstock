@@ -183,6 +183,22 @@ describe("getPurchaseOrderSuggestions by department", () => {
     }
   });
 
+  it("reads usage days on the Thai calendar, not UTC", async () => {
+    // 00:30 in Bangkok is still the previous day in UTC.
+    await db.db.exec(`
+      DELETE FROM logs;
+      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp)
+      SELECT 'LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 1, 'solo1', ${DEPT_A},
+             ((NOW() AT TIME ZONE 'Asia/Bangkok')::date - d.ago + TIME '00:30') AT TIME ZONE 'Asia/Bangkok'
+      FROM (VALUES (30), (20)) AS d(ago);
+      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp)
+      SELECT 'LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 1, 'solo1', ${DEPT_A},
+             ((NOW() AT TIME ZONE 'Asia/Bangkok')::date - 2 + TIME '12:00') AT TIME ZONE 'Asia/Bangkok';
+    `);
+    const [row] = await oneA();
+    expect(row.data_quality).toMatchObject({ observation_span_days: 29, observed_calendar_days: 3 });
+  });
+
   // Parity with PO creation: purchase-order-creation.ts recomputes current_open in one big INSERT ... SELECT and compares it
   // with the snapshot taken from THIS function (snapshot_on_order_qty / snapshot_no_eta_qty). The two queries cannot be run
   // side by side without a full creation fixture, so the invariant is pinned in two places instead: this test fixes that

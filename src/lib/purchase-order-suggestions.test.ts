@@ -168,7 +168,7 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
 
   it("falls back to the approved policy when the records span under 21 days", () => {
     const result = calculateSuggestion(makeRow({
-      usage_daily_demand: 1,
+      usage_daily_demand: 0.5,
       usage_record_days: 3,
       usage_span_days: 6,
       approved_monthly_target_boxes: 20,
@@ -358,6 +358,16 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
   ])("live usage eligibility with %s", (_name, usage, eligible) => {
     const result = calculateSuggestion(makeRow({ usage_daily_demand: 1, ...usage }), NOW);
     expect(fields(result).data_quality).toMatchObject({ live_usage_eligible: eligible });
+  });
+
+  it.each([
+    ["short history above the policy", { usage_daily_demand: 2, usage_record_days: 2, usage_span_days: 10 }, 60],
+    ["short history below the policy", { usage_daily_demand: 0.1, usage_record_days: 2, usage_span_days: 10 }, 5],
+    ["partial history below the policy", { usage_daily_demand: 0.1, usage_record_days: 3, usage_span_days: 30, usage_partial: true }, 5],
+    ["partial history above the policy", { usage_daily_demand: 2, usage_record_days: 3, usage_span_days: 30, usage_partial: true }, 60],
+    ["full history below the policy", { usage_daily_demand: 0.1, usage_record_days: 3, usage_span_days: 30 }, 3],
+  ])("takes the higher of policy and measured demand when history is weak: %s", (_name, usage, monthly) => {
+    expect(calculateSuggestion(makeRow(usage), NOW).monthly_target_boxes).toBeCloseTo(monthly, 5);
   });
 
   it("warns when part of the usage history could not be read", () => {

@@ -2,15 +2,16 @@ import { spreadRefillEvents, type CountEvent } from "@/lib/real-usage";
 
 // The demand the order suggestion sees: front-line dispense + count work-order refills + central-count shortages the
 // user marked "taken without recording". Refills and shortages are spread over the days before their count, the same way
-// /analysis shows real usage.
+// /analysis shows real usage. Each source is averaged over its own window, so a source that is not known yet for the
+// latest days never waters down the others.
 
 export const USAGE_WINDOW_DAYS = 60;
 const RECENT_DAYS = 30;
 const RECENT_WEIGHT = 0.6;
 /** Below this many days the older part is too thin to carry 40% of the weight. */
 const MIN_OLDER_DAYS = 14;
-/** A count older than this no longer bounds the window: the item is probably not being counted any more. */
-const STALE_COUNT_DAYS = 14;
+/** Fewest days direct dispense or a central-count shortage is divided by, so one entry is never read as a daily rate. */
+const MIN_AVERAGING_DAYS = 21;
 
 export type DirectDispense = { itemId: string; date: string; qty: number };
 export type ItemUsage = { dailyDemand: number; recordDays: number; spanDays: number };
@@ -38,6 +39,43 @@ function groupByItem<T extends { itemId: string }>(rows: T[]) {
   return map;
 }
 
+type Source = { byDay: Map<string, number>; start: string; end: string };
+
+function windowEnding(end: string): Source {
+  return { byDay: new Map(), start: addDays(end, -(USAGE_WINDOW_DAYS - 1)), end };
+}
+
+function add(source: Source, date: string, qty: number) {
+  if (date >= source.start && date <= source.end) source.byDay.set(date, (source.byDay.get(date) ?? 0) + qty);
+}
+
+/** Boxes a day of one source, averaged from `first` (or its own first day of data) to the end of its window. */
+function dailyRate({ byDay, end }: Source, minDays: number, first?: string) {
+  if (byDay.size === 0) return 0;
+  const length = daysBetween(first ?? [...byDay.keys()].sort()[0], end) + 1;
+  const recentStart = addDays(end, -(RECENT_DAYS - 1));
+  let total = 0;
+  let recent = 0;
+  for (const [date, qty] of byDay) {
+    total += qty;
+    if (date >= recentStart) recent += qty;
+  }
+  const olderDays = length - RECENT_DAYS;
+  return olderDays >= MIN_OLDER_DAYS
+    ? RECENT_WEIGHT * (recent / RECENT_DAYS) + (1 - RECENT_WEIGHT) * ((total - recent) / olderDays)
+    : total / Math.max(length, minDays);
+}
+
+/** A count spreads over the days before it, so its window stops the day before the latest count. */
+function spreadSource(key: string, events: CountEvent[], today: string): Source {
+  const lastCount = events.reduce((last, event) => (event.date > last ? event.date : last), "");
+  const source = windowEnding(lastCount ? addDays(lastCount, -1) : today);
+  // Nothing counted within the window: what was refilled back then no longer describes today.
+  if (!lastCount || daysBetween(lastCount, today) >= USAGE_WINDOW_DAYS) return source;
+  for (const [date, cents] of spreadRefillEvents(events).get(key)?.days ?? []) add(source, date, cents / 100);
+  return source;
+}
+
 export function summarizeUsage({ today, direct, refills, unrecorded }: UsageInput): Map<string, ItemUsage> {
   const past = (events: CountEvent[]) => events.filter((event) => event.date && event.date <= today);
   const directByItem = groupByItem(direct.filter((row) => row.date <= today && row.qty > 0));
@@ -50,42 +88,31 @@ export function summarizeUsage({ today, direct, refills, unrecorded }: UsageInpu
     const itemRefills = refillByItem.get(key) ?? [];
     const itemUnrecorded = unrecordedByItem.get(key) ?? [];
 
-    // What was refilled after the last work-order count is not known yet, so the window stops the day before it.
-    const lastCount = itemRefills.reduce((last, event) => (event.date > last ? event.date : last), "");
-    const end = lastCount && daysBetween(lastCount, today) <= STALE_COUNT_DAYS ? addDays(lastCount, -1) : today;
-    const start = addDays(end, -(USAGE_WINDOW_DAYS - 1));
+    const dispensed = windowEnding(today);
+    for (const row of itemDirect) add(dispensed, row.date, row.qty);
+    const refilled = spreadSource(key, itemRefills, today);
+    const shortages = spreadSource(key, itemUnrecorded, today);
+    if (!dispensed.byDay.size && !refilled.byDay.size && !shortages.byDay.size) continue;
 
-    const byDay = new Map<string, number>();
-    const add = (date: string, qty: number) => {
-      if (date >= start && date <= end) byDay.set(date, (byDay.get(date) ?? 0) + qty);
-    };
-    for (const row of itemDirect) add(row.date, row.qty);
-    for (const events of [itemRefills, itemUnrecorded]) {
-      for (const [date, cents] of spreadRefillEvents(events).get(key)?.days ?? []) add(date, cents / 100);
-    }
-    if (byDay.size === 0) continue;
+    // Direct dispense is divided by the whole time the item has been observed, not only since its first dispense.
+    const firstSeen = [dispensed, refilled, shortages]
+      .flatMap((source) => [...source.byDay.keys()])
+      .filter((date) => date >= dispensed.start)
+      .sort()[0];
+    const dailyDemand =
+      dailyRate(dispensed, MIN_AVERAGING_DAYS, firstSeen) +
+      dailyRate(refilled, 1) +
+      dailyRate(shortages, MIN_AVERAGING_DAYS);
 
     // Days somebody actually wrote something down (a spread fills every day, so it cannot measure this).
+    const counted = (events: CountEvent[], source: Source) => events
+      .filter((event) => event.qty > 0 && event.date >= source.start && event.date <= addDays(source.end, 1))
+      .map((event) => event.date);
     const records = [...new Set([
-      ...itemDirect.map((row) => row.date).filter((date) => date >= start && date <= end),
-      ...[...itemRefills, ...itemUnrecorded]
-        .filter((event) => event.qty > 0 && event.date >= start && event.date <= addDays(end, 1))
-        .map((event) => event.date),
+      ...dispensed.byDay.keys(),
+      ...counted(itemRefills, refilled),
+      ...counted(itemUnrecorded, shortages),
     ])].sort();
-
-    const first = [...byDay.keys()].sort()[0];
-    const length = daysBetween(first, end) + 1;
-    const recentStart = addDays(end, -(RECENT_DAYS - 1));
-    let total = 0;
-    let recent = 0;
-    for (const [date, qty] of byDay) {
-      total += qty;
-      if (date >= recentStart) recent += qty;
-    }
-    const olderDays = length - RECENT_DAYS;
-    const dailyDemand = olderDays >= MIN_OLDER_DAYS
-      ? RECENT_WEIGHT * (recent / RECENT_DAYS) + (1 - RECENT_WEIGHT) * ((total - recent) / olderDays)
-      : total / length;
 
     result.set(key, {
       dailyDemand,
