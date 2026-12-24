@@ -151,7 +151,7 @@ export default function CentralCountPage() {
           <button type="button" onClick={() => setFilterOpen(true)} className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[10px] border px-3.5 text-sm font-medium ${activeCount ? "border-ink bg-ink text-white" : "border-line bg-white text-ink"}`}><SlidersHorizontal size={16} />ตัวกรอง{activeCount ? ` (${activeCount})` : ""}</button>
         </div>
         <div className="grid gap-3 lg:grid-cols-2">
-          {visible.map((row) => <CentralCountRow key={row.itemId} itemId={row.itemId} name={row.name} unit={row.item.unit} lots={row.lots} draft={row.draft} result={row.result} age={countedAgo(state.lastCounted[row.itemId], today)} note={notes[row.itemId]} disabled={saving} onChange={(draft) => setDraft(row.itemId, draft)} />)}
+          {visible.map((row) => <CentralCountRow key={row.itemId} itemId={row.itemId} name={row.name} unit={row.item.unit} minThreshold={row.item.minThreshold || 0} lots={row.lots} draft={row.draft} result={row.result} age={countedAgo(state.lastCounted[row.itemId], today)} note={notes[row.itemId]} disabled={saving} onChange={(draft) => setDraft(row.itemId, draft)} />)}
         </div>
         {visible.length === 0 && <p className="rounded-2xl border border-line bg-white p-6 text-center text-sm text-ink-muted">ไม่มีน้ำยาในกลุ่มนี้</p>}
       </>}

@@ -7,7 +7,7 @@ import { parseCountInput } from "@/lib/count-entry";
 import { sortFefo, type RefillLot } from "@/lib/refill-allocation";
 
 type Props = {
-  itemId: string; name: string; unit: string; lots: RefillLot[]; draft: RowDraft; result: RowResult;
+  itemId: string; name: string; unit: string; minThreshold: number; lots: RefillLot[]; draft: RowDraft; result: RowResult;
   /** How long since the last central count */
   age: string;
   /** Why this row has to be looked at again after a save */
@@ -19,8 +19,10 @@ type Props = {
 const BUTTON = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-[10px] border border-line bg-white px-3 text-sm font-medium text-ink hover:bg-gray-50 disabled:opacity-50";
 const CHOSEN = "inline-flex min-h-11 items-center rounded-[10px] border border-ink bg-ink px-3 text-sm font-medium text-white";
 
-export default function CentralCountRow({ itemId, name, unit, lots, draft, result, age, note, disabled, onChange }: Props) {
+export default function CentralCountRow({ itemId, name, unit, minThreshold, lots, draft, result, age, note, disabled, onChange }: Props) {
   const system = totalQty(lots);
+  // Same rule as the rest of the app: low at or under the minimum. The word goes with the colour.
+  const level = system <= 0 ? { tone: "text-crit", word: "หมดสต๊อก · " } : system <= minThreshold ? { tone: "text-warn", word: "ใกล้หมด · " } : { tone: "text-ok", word: "" };
   const stale = result.status === "changed";
   const text = stale ? "" : draft.text;
   const counted = text === String(system) ? system : parseCountInput(text);
@@ -34,7 +36,7 @@ export default function CentralCountRow({ itemId, name, unit, lots, draft, resul
           <p className="text-sm font-medium text-ink">{name}</p>
           <p className="mt-0.5 text-xs text-ink-muted">{itemId} · {age}</p>
         </div>
-        <p className="shrink-0 text-sm font-semibold text-ink">ในระบบ {system} {unit}</p>
+        <p className={`shrink-0 text-sm font-semibold ${level.tone}`}>{level.word}ในระบบ {system} {unit}</p>
       </div>
       {(stale || note) && <p role="alert" className="mt-2 text-xs font-medium text-warn">{stale ? "ยอดเปลี่ยน ให้นับใหม่ (มีการเบิกหรือรับเข้า)" : note}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-2">

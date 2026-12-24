@@ -8,14 +8,26 @@ const lots: RefillLot[] = [
   { inventoryId: 1, lotNo: "L1", expDate: "2027-01-01", receivedOn: "2026-09-01", qty: 3 },
   { inventoryId: 2, lotNo: "L2", expDate: "2027-06-01", receivedOn: "2026-11-01", qty: 7 },
 ];
-const html = (patch: Partial<ReturnType<typeof emptyDraft>>, stock = lots, note?: string) => {
+const html = (patch: Partial<ReturnType<typeof emptyDraft>>, stock = lots, note?: string, minThreshold = 2) => {
   const draft = { ...emptyDraft(), ...patch };
   return renderToStaticMarkup(
-    <CentralCountRow itemId="R1" name="GLUCOSE" unit="กล่อง" lots={stock} draft={draft} result={evaluateRow("R1", stock, draft, "2026-12-24")} age="ยังไม่เคยนับคลัง" note={note} onChange={() => undefined} />,
+    <CentralCountRow itemId="R1" name="GLUCOSE" unit="กล่อง" minThreshold={minThreshold} lots={stock} draft={draft} result={evaluateRow("R1", stock, draft, "2026-12-24")} age="ยังไม่เคยนับคลัง" note={note} onChange={() => undefined} />,
   );
 };
 
 describe("CentralCountRow", () => {
+  it("colours the system quantity and says why, not by colour alone", () => {
+    const ok = html({});
+    expect(ok).toContain("text-ok");
+    expect(ok).not.toContain("ใกล้หมด");
+    for (const markup of [ok, html({}, lots, undefined, 10)]) expect(markup).not.toMatch(/bg-(ok|warn|crit)/);
+    const low = html({}, lots, undefined, 10);
+    expect(low).toContain("text-warn");
+    expect(low).toContain("ใกล้หมด");
+    const out = html({}, [], undefined, 0);
+    expect(out).toContain("text-crit");
+    expect(out).toContain("หมดสต๊อก");
+  });
   it("shows the system quantity and offers one tap for a match", () => {
     expect(html({})).toContain("ในระบบ 10 กล่อง");
     expect(html({})).toContain(">ตรง<");
