@@ -2,8 +2,8 @@
 
 import { Check, Minus, Plus } from "lucide-react";
 import { CENTRAL_REASONS, totalQty, type CentralReason } from "@/lib/central-count";
-import type { RowDraft, RowResult } from "@/lib/central-count-view";
-import { parseCountInput, stepCount } from "@/lib/count-entry";
+import { stepBoxes, type RowDraft, type RowResult } from "@/lib/central-count-view";
+import { parseCountInput } from "@/lib/count-entry";
 import { sortFefo, type RefillLot } from "@/lib/refill-allocation";
 
 type Props = {
@@ -23,8 +23,8 @@ export default function CentralCountRow({ itemId, name, unit, lots, draft, resul
   const system = totalQty(lots);
   const stale = result.status === "changed";
   const text = stale ? "" : draft.text;
-  const counted = parseCountInput(text);
-  const step = (delta: 1 | -1) => onChange({ ...draft, text: String(stepCount(typeof counted === "number" ? counted : system, delta)) });
+  const counted = text === String(system) ? system : parseCountInput(text);
+  const step = (delta: 1 | -1) => onChange({ ...draft, text: String(stepBoxes(typeof counted === "number" ? counted : system, delta)) });
   const byId = new Map(lots.map((lot) => [lot.inventoryId, lot]));
   const changes = result.entry?.changes ?? [];
   return (

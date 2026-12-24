@@ -43,8 +43,9 @@ export function defaultChanges(lots: RefillLot[], counted: number, reason: Centr
 }
 
 export function checkChanges(changes: LotChange[], lots: RefillLot[], counted: number, reason: CentralReason | null): ChangesProblem | null {
-  if (!Number.isInteger(counted) || counted < 0) return "BAD_QTY";
   const diff = round(counted - totalQty(lots));
+  // Boxes are counted whole; a system quantity with decimals can still be confirmed as it is.
+  if (counted < 0 || !(Number.isInteger(counted) || diff === 0)) return "BAD_QTY";
   if (diff === 0) return changes.length ? "TOTAL_MISMATCH" : null;
   if (lots.length === 0) return "NO_LOT";
   if (diff < 0 && !(reason && Object.hasOwn(CENTRAL_REASONS, reason))) return "NO_REASON";

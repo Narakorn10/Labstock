@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countedAgo, editDraft, emptyDraft, evaluateRow, oldestFirst } from "./central-count-view";
+import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, oldestFirst, parseDrafts, saveInChunks, stepBoxes } from "./central-count-view";
 import type { RefillLot } from "./refill-allocation";
 
 const today = "2026-12-24";
@@ -50,6 +50,50 @@ describe("a number typed against older stock", () => {
   it("is counted afresh when a number is typed again", () => {
     const again = editDraft(counted, { ...counted, text: "7" }, after);
     expect(evaluateRow("R1", after, again, today)).toMatchObject({ status: "ready", diff: 0 });
+  });
+});
+
+describe("a system quantity with decimals", () => {
+  const half: RefillLot[] = [{ ...lots[0], qty: 7.5 }];
+  it("can be confirmed as matching", () => {
+    expect(run({ text: "7.5" }, half)).toMatchObject({ status: "ready", diff: 0, entry: { countedQty: 7.5, changes: [] } });
+    expect(run({ text: "6.5" }, half).status).toBe("bad");
+  });
+  it("steps to whole boxes", () => {
+    expect([stepBoxes(7.5, 1), stepBoxes(7.5, -1), stepBoxes(7, 1), stepBoxes(7, -1), stepBoxes(0, -1)]).toEqual([8, 7, 8, 6, 0]);
+  });
+});
+
+describe("typed numbers kept on the device", () => {
+  const drafts = { R1: { text: "8", reason: null, lotId: null, seen: [{ inventoryId: 1, qty: 3 }] } };
+  it("is kept per user and per Thai day", () => {
+    expect(draftsKey("Ann", "2026-12-24")).toBe("labstock_central_count:ann:2026-12-24");
+  });
+  it("comes back as typed, and drops anything unreadable or without the stock it was typed against", () => {
+    expect(parseDrafts(JSON.stringify(drafts))).toEqual(drafts);
+    expect(parseDrafts(JSON.stringify({ R1: { text: "8" }, R2: 5 }))).toEqual({});
+    expect(parseDrafts("{oops")).toEqual({});
+    expect(parseDrafts(null)).toEqual({});
+  });
+});
+
+describe("saveInChunks", () => {
+  const entries = Array.from({ length: 60 }, (_, i) => i);
+  it("sends everything in small requests", async () => {
+    const sizes: number[] = [];
+    const outcome = await saveInChunks(entries, async (chunk) => { sizes.push(chunk.length); return chunk; }, () => undefined, 25);
+    expect(sizes).toEqual([25, 25, 10]);
+    expect(outcome.results).toHaveLength(60);
+    expect(outcome.error).toBeNull();
+  });
+  it("keeps the results already saved when a later request fails", async () => {
+    let calls = 0;
+    const progress: number[] = [];
+    const outcome = await saveInChunks(entries, async (chunk) => { if (++calls === 2) throw new Error("timeout"); return chunk; }, (done) => progress.push(done), 25);
+    expect(outcome.results).toHaveLength(25);
+    expect((outcome.error as Error).message).toBe("timeout");
+    expect(calls).toBe(2);
+    expect(progress).toEqual([25]);
   });
 });
 

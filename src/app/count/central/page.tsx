@@ -12,7 +12,7 @@ import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { totalQty } from "@/lib/central-count";
 import type { CentralCountState } from "@/lib/central-count-store";
-import { countedAgo, editDraft, emptyDraft, evaluateRow, oldestFirst, type RowDraft } from "@/lib/central-count-view";
+import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, oldestFirst, parseDrafts, saveInChunks, type RowDraft } from "@/lib/central-count-view";
 import { inGroup, keepAvailable, machineGroups, splitByUse, typeGroups } from "@/lib/count-entry";
 
 type Scope = "dispense" | "count" | "all";
@@ -28,6 +28,9 @@ export default function CentralCountPage() {
   const [state, setState] = useState<CentralCountState | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
+  /** Fixed when the page loads, so typed numbers are stored under the day they were typed */
+  const [storageKey, setStorageKey] = useState<string | null>(null);
+  const [savedCount, setSavedCount] = useState(0);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [scope, setScope] = useState<Scope>("dispense");
   const [search, setSearch] = useState("");
@@ -49,10 +52,21 @@ export default function CentralCountPage() {
   const username = user?.username;
   useEffect(() => {
     if (authLoading || !username) return;
-    load().catch((error: unknown) => setApiError(parseApiError(error, "โหลดรายการน้ำยาไม่สำเร็จ")));
+    load().then(() => {
+      const key = draftsKey(username, bangkokToday());
+      setDrafts(parseDrafts(localStorage.getItem(key)));
+      setStorageKey(key);
+    }).catch((error: unknown) => setApiError(parseApiError(error, "โหลดรายการน้ำยาไม่สำเร็จ")));
     // Only decides which group opens first; without it every reagent counts as dispensed during work.
     apiClient.listRecentlyCountedItems().then(setRecentIds).catch(() => setRecentIds([]));
   }, [authLoading, username, load]);
+
+  useEffect(() => {
+    if (!storageKey) return;
+    const kept = Object.fromEntries(Object.entries(drafts).filter(([, draft]) => draft.text !== ""));
+    if (Object.keys(kept).length) localStorage.setItem(storageKey, JSON.stringify(kept));
+    else localStorage.removeItem(storageKey);
+  }, [drafts, storageKey]);
 
   const rows = useMemo(() => reagents.map((item) => {
     const lots = state?.lots[item.itemId] ?? [];
@@ -87,8 +101,9 @@ export default function CentralCountPage() {
   const save = async () => {
     setSaving(true);
     setApiError(null);
+    setSavedCount(0);
     try {
-      const results = await apiClient.saveCentralCounts(ready.map((row) => row.result.entry!));
+      const { results, error } = await saveInChunks(ready.map((row) => row.result.entry!), apiClient.saveCentralCounts, setSavedCount);
       const done = new Set(results.filter((result) => result.status === "MATCHED" || result.status === "ADJUSTED").map((result) => result.itemId));
       const redo = results.filter((result) => result.status === "CHANGED");
       const failed = results.filter((result) => result.status === "INVALID" || result.status === "ERROR");
@@ -100,6 +115,7 @@ export default function CentralCountPage() {
         ...failed.map((result) => [result.itemId, result.status === "ERROR" ? "ระบบบันทึกไม่สำเร็จ ลองอีกครั้ง" : "บันทึกไม่ได้ ตรวจตัวเลขแล้วลองอีกครั้ง"]),
       ]));
       setMessage(`บันทึกแล้ว ${done.size} รายการ${redo.length ? ` · ให้นับใหม่ ${redo.length}` : ""}${failed.length ? ` · ไม่สำเร็จ ${failed.length}` : ""}`);
+      if (error) setApiError(parseApiError(error, "บันทึกได้บางส่วน ตัวเลขที่เหลือยังอยู่ กรุณาตรวจยอดแล้วกดบันทึกอีกครั้ง"));
       await load().catch((error: unknown) => setApiError(parseApiError(error, "บันทึกแล้ว แต่โหลดยอดล่าสุดไม่สำเร็จ กรุณารีเฟรชหน้า")));
     } catch (error) {
       setApiError(parseApiError(error, "บันทึกผลนับไม่สำเร็จ กรุณาตรวจยอดก่อนลองอีกครั้ง"));
@@ -155,7 +171,7 @@ export default function CentralCountPage() {
         </ul>
         <div className="sticky -bottom-6 mt-4 flex gap-3 bg-white py-3 sm:-bottom-10">
           <button type="button" disabled={saving} onClick={() => setConfirming(false)} className="min-h-11 rounded-[10px] border border-line px-4 text-sm font-medium text-ink">กลับไปแก้</button>
-          <button type="button" disabled={saving} onClick={save} className="min-h-11 flex-1 rounded-[10px] bg-ink px-4 text-sm font-medium text-white disabled:opacity-50">{saving ? "กำลังบันทึก..." : "ยืนยันบันทึก"}</button>
+          <button type="button" disabled={saving} onClick={save} className="min-h-11 flex-1 rounded-[10px] bg-ink px-4 text-sm font-medium text-white disabled:opacity-50">{saving ? `กำลังบันทึก ${savedCount}/${ready.length}` : "ยืนยันบันทึก"}</button>
         </div>
       </Modal>
     </div>

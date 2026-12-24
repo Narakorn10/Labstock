@@ -3,7 +3,7 @@
 import { bangkokToday } from "@/lib/bangkok-date";
 import { checkChanges, defaultChanges, totalQty, type CentralReason, type LotQty } from "@/lib/central-count";
 import type { CentralEntry } from "@/lib/central-count-store";
-import { parseCountInput } from "@/lib/count-entry";
+import { parseCountInput, stepCount } from "@/lib/count-entry";
 import type { RefillLot } from "@/lib/refill-allocation";
 
 /** lotId is the lot the user picked; null means the rule picks. */
@@ -21,7 +21,8 @@ export function editDraft(previous: RowDraft, next: RowDraft, lots: RefillLot[])
 }
 
 export function evaluateRow(itemId: string, lots: RefillLot[], draft: RowDraft, today: string): RowResult {
-  const counted = parseCountInput(draft.text);
+  // "7.5" typed back for a system quantity of 7.5 is a match, not a fraction of a box.
+  const counted = draft.text !== "" && draft.text === String(totalQty(lots)) ? totalQty(lots) : parseCountInput(draft.text);
   if (counted === "") return { status: "empty", diff: 0 };
   if (counted === null) return { status: "bad", diff: 0 };
   if (draft.seen && JSON.stringify(draft.seen) !== JSON.stringify(snapshot(lots))) return { status: "changed", diff: 0 };
@@ -33,6 +34,35 @@ export function evaluateRow(itemId: string, lots: RefillLot[], draft: RowDraft, 
   if (checkChanges(changes, lots, counted, reason)) return { status: "bad", diff };
   const expectedLots = draft.seen ?? snapshot(lots);
   return { status: "ready", diff, entry: { itemId, countedQty: counted, reason, changes, expectedLots } };
+}
+
+/** − and + always land on a whole number of boxes. */
+export const stepBoxes = (value: number, delta: 1 | -1) => stepCount(delta > 0 ? Math.floor(value) : Math.ceil(value), delta);
+
+// A count is only good for the day it was made: boxes taken without a record do not show in the stock.
+export const draftsKey = (username: string, today: string) => `labstock_central_count:${username.toLowerCase()}:${today}`;
+
+export function parseDrafts(raw: string | null): Record<string, RowDraft> {
+  try {
+    const saved = JSON.parse(raw || "{}") as Record<string, Partial<RowDraft>>;
+    return Object.fromEntries(Object.entries(saved).filter(([, draft]) => typeof draft?.text === "string" && Array.isArray(draft.seen))) as Record<string, RowDraft>;
+  } catch {
+    return {};
+  }
+}
+
+/** Small requests one after another, so a large batch never runs into the server's time limit. Stops at the first failure. */
+export async function saveInChunks<E, R>(entries: E[], send: (chunk: E[]) => Promise<R[]>, onProgress: (done: number) => void, size = 25): Promise<{ results: R[]; error: unknown }> {
+  const results: R[] = [];
+  for (let start = 0; start < entries.length; start += size) {
+    try {
+      results.push(...await send(entries.slice(start, start + size)));
+    } catch (error) {
+      return { results, error };
+    }
+    onProgress(results.length);
+  }
+  return { results, error: null };
 }
 
 export function oldestFirst<T extends { itemId: string; name: string }>(items: T[], lastCounted: Record<string, string>): T[] {

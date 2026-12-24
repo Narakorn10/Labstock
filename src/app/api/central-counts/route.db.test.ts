@@ -128,6 +128,12 @@ describe("POST /api/central-counts", () => {
     }
   });
 
+  it("records a match on a quantity with decimals", async () => {
+    await sql.db.exec("UPDATE inventory SET quantity = 5.5 WHERE id = 201");
+    const { body } = await post([{ ...matched, countedQty: 5.5, expectedLots: [{ inventoryId: 201, qty: 5.5 }] }]);
+    expect(body[0].status).toBe("MATCHED");
+  });
+
   it("changes stock once when the same request is sent twice", async () => {
     await post([shortage]);
     const { body } = await post([shortage]);
