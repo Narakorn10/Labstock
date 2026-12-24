@@ -12,7 +12,7 @@ import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { totalQty } from "@/lib/central-count";
 import type { CentralCountState } from "@/lib/central-count-store";
-import { countedAgo, emptyDraft, evaluateRow, oldestFirst, type RowDraft } from "@/lib/central-count-view";
+import { countedAgo, editDraft, emptyDraft, evaluateRow, oldestFirst, type RowDraft } from "@/lib/central-count-view";
 import { inGroup, keepAvailable, machineGroups, splitByUse, typeGroups } from "@/lib/count-entry";
 
 type Scope = "dispense" | "count" | "all";
@@ -45,12 +45,14 @@ export default function CentralCountPage() {
     setState(next);
   }), []);
 
+  // By name: the session object is replaced every time the tab comes back, which must not reload stock under typed numbers.
+  const username = user?.username;
   useEffect(() => {
-    if (authLoading || !user) return;
+    if (authLoading || !username) return;
     load().catch((error: unknown) => setApiError(parseApiError(error, "โหลดรายการน้ำยาไม่สำเร็จ")));
     // Only decides which group opens first; without it every reagent counts as dispensed during work.
     apiClient.listRecentlyCountedItems().then(setRecentIds).catch(() => setRecentIds([]));
-  }, [authLoading, user, load]);
+  }, [authLoading, username, load]);
 
   const rows = useMemo(() => reagents.map((item) => {
     const lots = state?.lots[item.itemId] ?? [];
@@ -76,7 +78,9 @@ export default function CentralCountPage() {
   const changed = ready.filter((row) => row.result.diff !== 0);
 
   const setDraft = (itemId: string, draft: RowDraft) => {
-    setDrafts((current) => ({ ...current, [itemId]: draft }));
+    const lots = state?.lots[itemId] ?? [];
+    setDrafts((current) => ({ ...current, [itemId]: editDraft(current[itemId] ?? emptyDraft(), draft, lots) }));
+    setNotes((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== itemId)));
     setMessage("");
   };
 
@@ -87,15 +91,16 @@ export default function CentralCountPage() {
       const results = await apiClient.saveCentralCounts(ready.map((row) => row.result.entry!));
       const done = new Set(results.filter((result) => result.status === "MATCHED" || result.status === "ADJUSTED").map((result) => result.itemId));
       const redo = results.filter((result) => result.status === "CHANGED");
-      const failed = results.filter((result) => result.status === "INVALID");
+      const failed = results.filter((result) => result.status === "INVALID" || result.status === "ERROR");
       // Saved rows are cleared; a changed one is cleared too, so it is counted again against the new number.
       setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !done.has(id) && !redo.some((result) => result.itemId === id))));
-      setNotes(Object.fromEntries([
+      setNotes((current) => Object.fromEntries([
+        ...Object.entries(current).filter(([id]) => !done.has(id)),
         ...redo.map((result) => [result.itemId, "ยอดเปลี่ยนระหว่างนับ (มีการเบิกหรือรับเข้า) ให้นับใหม่"]),
-        ...failed.map((result) => [result.itemId, "บันทึกไม่สำเร็จ ตรวจตัวเลขแล้วลองอีกครั้ง"]),
+        ...failed.map((result) => [result.itemId, result.status === "ERROR" ? "ระบบบันทึกไม่สำเร็จ ลองอีกครั้ง" : "บันทึกไม่ได้ ตรวจตัวเลขแล้วลองอีกครั้ง"]),
       ]));
       setMessage(`บันทึกแล้ว ${done.size} รายการ${redo.length ? ` · ให้นับใหม่ ${redo.length}` : ""}${failed.length ? ` · ไม่สำเร็จ ${failed.length}` : ""}`);
-      await load();
+      await load().catch((error: unknown) => setApiError(parseApiError(error, "บันทึกแล้ว แต่โหลดยอดล่าสุดไม่สำเร็จ กรุณารีเฟรชหน้า")));
     } catch (error) {
       setApiError(parseApiError(error, "บันทึกผลนับไม่สำเร็จ กรุณาตรวจยอดก่อนลองอีกครั้ง"));
     } finally {

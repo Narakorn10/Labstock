@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countedAgo, emptyDraft, evaluateRow, oldestFirst } from "./central-count-view";
+import { countedAgo, editDraft, emptyDraft, evaluateRow, oldestFirst } from "./central-count-view";
 import type { RefillLot } from "./refill-allocation";
 
 const today = "2026-12-24";
@@ -34,6 +34,23 @@ describe("evaluateRow", () => {
     expect(run({ text: "12", lotId: 1 }).entry?.changes).toEqual([{ inventoryId: 1, delta: 2 }]);
   });
   it("cannot add stock to a reagent without any lot", () => expect(run({ text: "1" }, []).status).toBe("no_lot"));
+});
+
+describe("a number typed against older stock", () => {
+  const after: RefillLot[] = [{ ...lots[1] }];
+  const counted = editDraft(emptyDraft(), { ...emptyDraft(), text: "8", reason: "UNRECORDED_USE" }, lots);
+
+  it("is never ready once the stock is different", () => {
+    expect(evaluateRow("R1", after, counted, today)).toEqual({ status: "changed", diff: 0 });
+  });
+  it("keeps the stock it was typed against when only the reason or lot changes", () => {
+    const picked = editDraft(counted, { ...counted, lotId: 2 }, after);
+    expect(evaluateRow("R1", after, picked, today).status).toBe("changed");
+  });
+  it("is counted afresh when a number is typed again", () => {
+    const again = editDraft(counted, { ...counted, text: "7" }, after);
+    expect(evaluateRow("R1", after, again, today)).toMatchObject({ status: "ready", diff: 0 });
+  });
 });
 
 describe("ordering and age", () => {

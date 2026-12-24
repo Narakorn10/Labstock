@@ -9,7 +9,7 @@ import { andDept, andDeptWrite, deptInsert, writeDepartmentId, type DepartmentSc
 import { buildAdjustmentAction } from "@/lib/stock-adjustment-log";
 
 export type CentralEntry = { itemId: string; countedQty: number; reason: CentralReason | null; changes: LotChange[]; expectedLots: LotQty[] };
-export type SaveResult = { itemId: string; status: "MATCHED" | "ADJUSTED" | "CHANGED" | "INVALID"; lots?: RefillLot[] };
+export type SaveResult = { itemId: string; status: "MATCHED" | "ADJUSTED" | "CHANGED" | "INVALID" | "ERROR"; lots?: RefillLot[] };
 export type CentralCountState = { ready: boolean; lots: Record<string, RefillLot[]>; lastCounted: Record<string, string> };
 
 type LotRecord = { item_id: string; id: number; lot_no: string; exp_date: string | null; received_on: string | null; quantity: string };
@@ -74,7 +74,7 @@ async function saveOne(user: AuthenticatedUser, entry: CentralEntry, scope: Depa
 
   const systemQty = totalQty(lots);
   const adjusted = entry.changes.length > 0;
-  const reason = adjusted && Object.hasOwn(CENTRAL_REASONS, entry.reason ?? "") ? entry.reason : null;
+  const reason = entry.countedQty < systemQty && Object.hasOwn(CENTRAL_REASONS, entry.reason ?? "") ? entry.reason : null;
   const byId = new Map(lots.map((lot) => [lot.inventoryId, lot]));
   // The same text as a manual adjustment, so the history pages read it the same way.
   const changes = entry.changes.map((change) => {
@@ -132,7 +132,7 @@ export async function saveCentralCounts(user: AuthenticatedUser, entries: Centra
       results.push(await saveOne(user, entry, scope));
     } catch (error) {
       console.error("Central count save failed:", entry?.itemId, error);
-      results.push({ itemId: String(entry?.itemId || ""), status: "INVALID" });
+      results.push({ itemId: String(entry?.itemId || ""), status: "ERROR" });
     }
   }
   return results;

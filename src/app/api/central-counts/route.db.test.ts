@@ -89,6 +89,45 @@ describe("POST /api/central-counts", () => {
     expect(await count("central_counts")).toBe(1);
   });
 
+  it("writes nothing when stock changes between the check and the write", async () => {
+    const real = sql.transaction;
+    sql.transaction = (async (queries: Parameters<typeof real>[0]) => {
+      await sql.db.exec("UPDATE inventory SET quantity = 2 WHERE id = 101");
+      return real(queries);
+    }) as typeof real;
+    try {
+      const { body } = await post([shortage]);
+      expect(body[0].status).toBe("CHANGED");
+    } finally {
+      sql.transaction = real;
+    }
+    expect(await quantities()).toEqual([2, 7, 5]);
+    expect(await count("logs")).toBe(0);
+    expect(await count("central_counts")).toBe(0);
+  });
+
+  it("matches lots stored with trailing decimals", async () => {
+    await sql.db.exec("UPDATE inventory SET quantity = 3.00 WHERE id = 101; UPDATE inventory SET quantity = 7.50 WHERE id = 102");
+    const { body } = await post([{ ...shortage, countedQty: 8, changes: [{ inventoryId: 101, delta: -2.5 }], expectedLots: [{ inventoryId: 101, qty: 3 }, { inventoryId: 102, qty: 7.5 }] }]);
+    expect(body[0].status).toBe("ADJUSTED");
+  });
+
+  it("does not keep a shortage reason on a surplus", async () => {
+    await post([{ ...shortage, countedQty: 12, changes: [{ inventoryId: 102, delta: 2 }] }]);
+    expect(await rows("SELECT reason FROM central_counts")).toEqual([{ reason: null }]);
+  });
+
+  it("reports a database failure as an error, not as a wrong number", async () => {
+    const real = sql.transaction;
+    sql.transaction = (async () => { throw new Error("connection lost"); }) as unknown as typeof real;
+    try {
+      const { body } = await post([shortage]);
+      expect(body[0].status).toBe("ERROR");
+    } finally {
+      sql.transaction = real;
+    }
+  });
+
   it("changes stock once when the same request is sent twice", async () => {
     await post([shortage]);
     const { body } = await post([shortage]);

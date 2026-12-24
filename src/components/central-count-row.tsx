@@ -21,7 +21,9 @@ const CHOSEN = "inline-flex min-h-11 items-center rounded-[10px] border border-i
 
 export default function CentralCountRow({ itemId, name, unit, lots, draft, result, age, note, disabled, onChange }: Props) {
   const system = totalQty(lots);
-  const counted = parseCountInput(draft.text);
+  const stale = result.status === "changed";
+  const text = stale ? "" : draft.text;
+  const counted = parseCountInput(text);
   const step = (delta: 1 | -1) => onChange({ ...draft, text: String(stepCount(typeof counted === "number" ? counted : system, delta)) });
   const byId = new Map(lots.map((lot) => [lot.inventoryId, lot]));
   const changes = result.entry?.changes ?? [];
@@ -34,14 +36,14 @@ export default function CentralCountRow({ itemId, name, unit, lots, draft, resul
         </div>
         <p className="shrink-0 text-sm font-semibold text-ink">ในระบบ {system} {unit}</p>
       </div>
-      {note && <p role="alert" className="mt-2 text-xs font-medium text-warn">{note}</p>}
+      {(stale || note) && <p role="alert" className="mt-2 text-xs font-medium text-warn">{stale ? "ยอดเปลี่ยน ให้นับใหม่ (มีการเบิกหรือรับเข้า)" : note}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button type="button" disabled={disabled} aria-pressed={counted === system} onClick={() => onChange({ ...draft, text: String(system) })} className={counted === system ? CHOSEN : BUTTON}>ตรง</button>
         <span className="ml-auto" />
         <button type="button" disabled={disabled} aria-label={`ลด ${name}`} onClick={() => step(-1)} className={BUTTON}><Minus size={16} /></button>
         <input
           type="text" inputMode="numeric" autoComplete="off" aria-label={`นับได้ในคลัง ${name}`} placeholder="นับได้"
-          disabled={disabled} aria-invalid={result.status === "bad"} value={draft.text}
+          disabled={disabled} aria-invalid={result.status === "bad"} value={text}
           onFocus={(event) => event.target.select()}
           onChange={(event) => onChange({ ...draft, text: event.target.value })}
           className="min-h-11 w-16 rounded-[10px] border border-line bg-white px-2 text-center text-base font-semibold text-ink outline-none focus:border-gray-400"

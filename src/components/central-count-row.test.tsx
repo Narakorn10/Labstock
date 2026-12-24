@@ -32,6 +32,11 @@ describe("CentralCountRow", () => {
     expect(html({ text: "12" })).toContain("เพิ่มเข้า");
     expect(html({ text: "12" })).not.toContain("หมดอายุ/เสีย");
   });
+  it("empties a number that was typed against older stock", () => {
+    const stale = html({ text: "8", seen: [{ inventoryId: 1, qty: 9 }] });
+    expect(stale).toContain("ยอดเปลี่ยน ให้นับใหม่");
+    expect(stale).toContain('value=""');
+  });
   it("explains a bad entry, a reagent without lots and a changed stock", () => {
     expect(html({ text: "2.5" })).toContain("ใส่ได้เฉพาะจำนวนเต็ม");
     expect(html({ text: "1" }, [])).toContain("รับเข้า");
