@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, groupRows, oldestFirst, parseDrafts, saveInChunks, stepBoxes } from "./central-count-view";
+import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, groupRows, oldestFirst, parseDrafts, saveInChunks, shownCuts, stepBoxes } from "./central-count-view";
 import type { RefillLot } from "./refill-allocation";
 
 const today = "2026-12-24";
@@ -34,6 +34,31 @@ describe("evaluateRow", () => {
     expect(run({ text: "12", lotId: 1 }).entry?.changes).toEqual([{ inventoryId: 1, delta: 2 }]);
   });
   it("cannot add stock to a reagent without any lot", () => expect(run({ text: "1" }, []).status).toBe("no_lot"));
+});
+
+describe("a shortage split by hand across lots", () => {
+  const cut = (text: string, cuts: Record<string, string>) => run({ text, reason: "UNRECORDED_USE", cuts });
+  it("sends exactly the amounts typed per lot", () => {
+    expect(cut("7", { "1": "1", "2": "2" })).toMatchObject({ status: "ready", diff: -3, entry: { changes: [{ inventoryId: 1, delta: -1 }, { inventoryId: 2, delta: -2 }] } });
+    expect(cut("7", { "1": "", "2": "3" }).entry?.changes).toEqual([{ inventoryId: 2, delta: -3 }]);
+  });
+  it("is not ready until the amounts add up to the shortage, and says how far off", () => {
+    expect(cut("7", { "1": "1", "2": "1" })).toMatchObject({ status: "split", remaining: 1 });
+    expect(cut("7", { "1": "2", "2": "2" })).toMatchObject({ status: "split", remaining: -1 });
+  });
+  it("flags a lot that has fewer boxes than typed", () => {
+    expect(cut("5", { "1": "5", "2": "0" })).toMatchObject({ status: "split", remaining: 0, over: [1] });
+  });
+  it("rejects text that is not a whole number", () => expect(cut("7", { "1": "1.5", "2": "1" }).status).toBe("bad"));
+  it("still needs a reason before any split counts", () => expect(run({ text: "7", cuts: { "1": "1", "2": "2" } }).status).toBe("need_reason"));
+  it("shows the rule's split until the user types their own, and forgets theirs when the number changes", () => {
+    expect(shownCuts(lots, 5, { ...emptyDraft(), reason: "UNRECORDED_USE" }, today)).toEqual({ "1": "3", "2": "2" });
+    expect(shownCuts(lots, 5, { ...emptyDraft(), cuts: { "1": "1" } }, today)).toEqual({ "1": "1", "2": "" });
+    const counted7 = editDraft(emptyDraft(), { ...emptyDraft(), text: "7" }, lots);
+    const typed = editDraft(counted7, { ...counted7, cuts: { "1": "1" } }, lots);
+    expect(editDraft(typed, { ...typed, text: "6" }, lots).cuts).toBeUndefined();
+    expect(editDraft(typed, { ...typed, reason: "COUNT_ERROR" }, lots).cuts).toEqual({ "1": "1" });
+  });
 });
 
 describe("a number typed against older stock", () => {

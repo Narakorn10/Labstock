@@ -40,6 +40,16 @@ describe("CentralCountRow", () => {
     expect(html({ text: "8", reason: "COUNT_ERROR" })).toContain("หักจาก Lot L1 (2)");
     expect(html({ text: "10" })).not.toContain("หยิบไปไม่ได้บันทึก");
   });
+  it("lets each lot's amount be typed on a shortage, and says what is missing", () => {
+    const split = html({ text: "7", reason: "COUNT_ERROR", cuts: { "1": "1", "2": "1" } });
+    expect(split).toContain("หักจากแต่ละ Lot");
+    expect(split).toContain("หักจาก Lot L1 GLUCOSE");
+    expect(split).toContain("ยังต้องหักอีก 1 กล่อง");
+    expect(html({ text: "5", reason: "COUNT_ERROR", cuts: { "1": "5", "2": "0" } })).toContain("ใส่เกินจำนวนที่ Lot นั้นมี");
+    expect(html({ text: "7", reason: "COUNT_ERROR", cuts: { "1": "1", "2": "2" } })).not.toContain("role=\"alert\"");
+    expect(html({ text: "7" })).not.toContain("หักจากแต่ละ Lot");
+    expect(html({ text: "12" })).not.toContain("หักจากแต่ละ Lot");
+  });
   it("offers a lot but no reason on a surplus", () => {
     expect(html({ text: "12" })).toContain("เพิ่มเข้า");
     expect(html({ text: "12" })).not.toContain("หมดอายุ/เสีย");

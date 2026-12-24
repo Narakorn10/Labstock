@@ -168,7 +168,7 @@ export default function CentralCountPage() {
                   </h3>
                 )}
                 <div className="grid gap-3 lg:grid-cols-2">
-                  {type.rows.map((row) => <CentralCountRow key={row.itemId} itemId={row.itemId} name={row.name} unit={row.item.unit} minThreshold={row.item.minThreshold || 0} lots={row.lots} draft={row.draft} result={row.result} age={countedAgo(state.lastCounted[row.itemId], today)} note={notes[row.itemId]} disabled={saving} onChange={(draft) => setDraft(row.itemId, draft)} />)}
+                  {type.rows.map((row) => <CentralCountRow key={row.itemId} itemId={row.itemId} name={row.name} unit={row.item.unit} minThreshold={row.item.minThreshold || 0} lots={row.lots} draft={row.draft} result={row.result} today={today} age={countedAgo(state.lastCounted[row.itemId], today)} note={notes[row.itemId]} disabled={saving} onChange={(draft) => setDraft(row.itemId, draft)} />)}
                 </div>
               </div>
             ))}

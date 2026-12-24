@@ -8,8 +8,10 @@ import type { RefillLot } from "@/lib/refill-allocation";
 
 /** lotId is the lot the user picked; null means the rule picks. */
 /** seen is the stock the number was typed against; the number only counts while the stock is still that. */
-export type RowDraft = { text: string; reason: CentralReason | null; lotId: number | null; seen?: LotQty[] };
-export type RowResult = { status: "empty" | "bad" | "changed" | "need_reason" | "no_lot" | "ready"; diff: number; entry?: CentralEntry };
+/** cuts: boxes taken from each lot (keyed by inventoryId) once the user has typed them; absent means the rule splits the shortage. */
+export type RowDraft = { text: string; reason: CentralReason | null; lotId: number | null; cuts?: Record<string, string>; seen?: LotQty[] };
+/** split: a shortage typed lot by lot that does not add up yet; remaining > 0 still to take, < 0 taken too much, over = a lot has fewer boxes than typed. */
+export type RowResult = { status: "empty" | "bad" | "changed" | "need_reason" | "no_lot" | "split" | "ready"; diff: number; entry?: CentralEntry; remaining?: number; over?: number[] };
 
 export const emptyDraft = (): RowDraft => ({ text: "", reason: null, lotId: null });
 
@@ -17,7 +19,18 @@ const snapshot = (lots: RefillLot[]): LotQty[] => lots.map((lot) => ({ inventory
 
 /** A newly typed number belongs to the stock on screen now; picking a reason or a lot keeps the earlier one. */
 export function editDraft(previous: RowDraft, next: RowDraft, lots: RefillLot[]): RowDraft {
-  return next.text === previous.text && previous.seen ? { ...next, seen: previous.seen } : { ...next, seen: snapshot(lots) };
+  if (next.text === previous.text && previous.seen) return { ...next, seen: previous.seen };
+  // A different number is a different shortage: the per-lot amounts typed for the old one no longer apply.
+  const rest = { ...next };
+  delete rest.cuts;
+  return { ...rest, seen: snapshot(lots) };
+}
+
+/** What each lot would lose on a shortage, as the text boxes show it: the user's own numbers, else the rule's. */
+export function shownCuts(lots: RefillLot[], counted: number, draft: RowDraft, today: string): Record<string, string> {
+  if (draft.cuts) return Object.fromEntries(lots.map((lot) => [String(lot.inventoryId), draft.cuts![String(lot.inventoryId)] ?? ""]));
+  const byLot = new Map(defaultChanges(lots, counted, draft.reason, today, draft.lotId).map((change) => [change.inventoryId, -change.delta]));
+  return Object.fromEntries(lots.map((lot) => [String(lot.inventoryId), byLot.has(lot.inventoryId) ? String(byLot.get(lot.inventoryId)) : ""]));
 }
 
 export function evaluateRow(itemId: string, lots: RefillLot[], draft: RowDraft, today: string): RowResult {
@@ -30,7 +43,16 @@ export function evaluateRow(itemId: string, lots: RefillLot[], draft: RowDraft, 
   if (diff !== 0 && lots.length === 0) return { status: "no_lot", diff };
   if (diff < 0 && !draft.reason) return { status: "need_reason", diff };
   const reason = diff < 0 ? draft.reason : null;
-  const changes = defaultChanges(lots, counted, reason, today, draft.lotId);
+  let changes = defaultChanges(lots, counted, reason, today, draft.lotId);
+  if (diff < 0 && draft.cuts) {
+    const typed = lots.map((lot) => ({ lot, cut: parseCountInput(draft.cuts![String(lot.inventoryId)] ?? "") }));
+    if (typed.some(({ cut }) => cut === null)) return { status: "bad", diff };
+    const cuts = typed.map(({ lot, cut }) => ({ lot, cut: cut === "" ? 0 : cut as number }));
+    const remaining = totalQty([{ qty: -diff }, { qty: -cuts.reduce((sum, { cut }) => sum + cut, 0) }]);
+    const over = cuts.filter(({ lot, cut }) => cut > lot.qty).map(({ lot }) => lot.inventoryId);
+    if (remaining !== 0 || over.length) return { status: "split", diff, remaining, over };
+    changes = cuts.filter(({ cut }) => cut > 0).map(({ lot, cut }) => ({ inventoryId: lot.inventoryId, delta: -cut }));
+  }
   if (checkChanges(changes, lots, counted, reason)) return { status: "bad", diff };
   const expectedLots = draft.seen ?? snapshot(lots);
   return { status: "ready", diff, entry: { itemId, countedQty: counted, reason, changes, expectedLots } };
