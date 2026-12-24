@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/db", () => ({ default: vi.fn() }));
+
+import type { CountEvent } from "./real-usage";
+import { summarizeUsage } from "./suggestion-usage";
+
+const TODAY = "2026-08-31";
+const ago = (days: number) => new Date(Date.parse(`${TODAY}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+const direct = (daysAgo: number, qty: number, itemId = "A") => ({ itemId, date: ago(daysAgo), qty });
+const count = (daysAgo: number, qty: number, itemId = "A"): CountEvent => ({
+  itemId, name: itemId, date: ago(daysAgo), qty, kind: qty > 0 ? "refill" : "zero",
+});
+const run = (input: Partial<Parameters<typeof summarizeUsage>[0]>) =>
+  summarizeUsage({ today: TODAY, direct: [], refills: [], unrecorded: [], ...input }).get("a");
+
+describe("summarizeUsage", () => {
+  it("spreads a refill over the period before the count and ends the window the day before the last count", () => {
+    // counted 29, 15 and 1 days ago; 14 boxes at each of the last two counts = 1 a day over 28 days
+    const usage = run({ refills: [count(29, 0), count(15, 14), count(1, 14)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(1, 5);
+    expect(usage.recordDays).toBe(2);
+    expect(usage.spanDays).toBe(15);
+  });
+
+  it("adds direct dispense to the refill share", () => {
+    const usage = run({ direct: [direct(20, 7), direct(2, 7)], refills: [count(29, 0), count(1, 28)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(1.5, 5); // (28 + 14) / 28 days
+    expect(usage.recordDays).toBe(3);
+    expect(usage.spanDays).toBe(20);
+  });
+
+  it("ignores direct dispense after the last count, whose refill is not known yet", () => {
+    const usage = run({ direct: [direct(0, 50)], refills: [count(29, 0), count(1, 28)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(1, 5);
+  });
+
+  it("ends today when the last count is more than 14 days old", () => {
+    const usage = run({ direct: [direct(0, 10)], refills: [count(40, 0), count(20, 20)] })!;
+    // first data day is 40 days ago, window ends today = 41 days, plain average
+    expect(usage.dailyDemand).toBeCloseTo(30 / 41, 5);
+  });
+
+  it("weights the last 30 days at 60% when at least 14 older days exist", () => {
+    const usage = run({ direct: [direct(59, 30), direct(0, 30)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(0.6 * (30 / 30) + 0.4 * (30 / 30), 5);
+    const skewed = run({ direct: [direct(59, 30), direct(0, 60)] })!;
+    expect(skewed.dailyDemand).toBeCloseTo(0.6 * 2 + 0.4 * 1, 5);
+    expect(skewed.spanDays).toBe(60);
+  });
+
+  it("uses a plain average when the older part is under 14 days", () => {
+    const usage = run({ direct: [direct(30, 31), direct(0, 0.0001)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(31.0001 / 31, 5);
+  });
+
+  it("drops dispense older than 60 days", () => {
+    expect(run({ direct: [direct(60, 99)] })).toBeUndefined();
+  });
+
+  it("spreads unrecorded central-count shortages the same way", () => {
+    const usage = run({ unrecorded: [count(31, 0), count(1, 30)] })!;
+    expect(usage.dailyDemand).toBeGreaterThan(0);
+  });
+
+  it("matches item ids regardless of case", () => {
+    const usage = run({ direct: [direct(5, 1, "a")], refills: [count(29, 0, "A"), count(1, 28, "A")] })!;
+    expect(usage.recordDays).toBe(2);
+  });
+});

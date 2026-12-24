@@ -47,8 +47,9 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     inventory_lots: [],
     on_order_lots: [],
     committed_no_eta_qty: 0,
-    dispensed_14d: 0,
-    dispense_observation_days: 14,
+    usage_daily_demand: 0,
+    usage_record_days: 0,
+    usage_span_days: 0,
     ...overrides,
   } as Parameters<typeof calculateSuggestion>[0];
 }
@@ -149,10 +150,11 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
     expect(new Set(results.map((result) => result.item_id)).size).toBe(itemIds.length);
   });
 
-  it("uses live dispense history when the observation span is at least seven days", () => {
+  it("uses live dispense history when the usage was recorded on three days spanning 21 or more", () => {
     const result = calculateSuggestion(makeRow({
-      dispensed_14d: 14,
-      dispense_observation_days: 14,
+      usage_daily_demand: 1,
+      usage_record_days: 4,
+      usage_span_days: 28,
       approved_monthly_target_boxes: 20,
       approved_order_qty_boxes: 10,
     }), NOW);
@@ -164,10 +166,11 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
     expect(v5.data_quality).toBeDefined();
   });
 
-  it("falls back to the approved policy for a short observation span", () => {
+  it("falls back to the approved policy when the records span under 21 days", () => {
     const result = calculateSuggestion(makeRow({
-      dispensed_14d: 6,
-      dispense_observation_days: 6,
+      usage_daily_demand: 1,
+      usage_record_days: 3,
+      usage_span_days: 6,
       approved_monthly_target_boxes: 20,
       approved_order_qty_boxes: 10,
     }), NOW);
@@ -184,8 +187,9 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
 
   it("uses approved policy projection when there is no dispense history", () => {
     const result = calculateSuggestion(makeRow({
-      dispensed_14d: 0,
-      dispense_observation_days: 0,
+      usage_daily_demand: 0,
+      usage_record_days: 0,
+      usage_span_days: 0,
       approved_monthly_target_boxes: 12,
       approved_order_qty_boxes: 6,
     }), NOW);
@@ -306,8 +310,9 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
     const result = calculateSuggestion(makeRow({
       approved_monthly_target_boxes: 30,
       approved_order_qty_boxes: 15,
-      dispensed_14d: 56,
-      dispense_observation_days: 14,
+      usage_daily_demand: 4,
+      usage_record_days: 4,
+      usage_span_days: 28,
       inventory_lots: [],
     }), NOW);
     const v5 = fields(result);
@@ -346,11 +351,26 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
     expect(hasReason(result, /POLICY_DYNAMIC_VARIANCE|variance|ทบทวน/i)).toBe(true);
   });
 
+  it.each([
+    ["two recorded days", { usage_record_days: 2, usage_span_days: 40 }, false],
+    ["a 20 day span", { usage_record_days: 3, usage_span_days: 20 }, false],
+    ["three days over 21", { usage_record_days: 3, usage_span_days: 21 }, true],
+  ])("live usage eligibility with %s", (_name, usage, eligible) => {
+    const result = calculateSuggestion(makeRow({ usage_daily_demand: 1, ...usage }), NOW);
+    expect(fields(result).data_quality).toMatchObject({ live_usage_eligible: eligible });
+  });
+
+  it("warns when part of the usage history could not be read", () => {
+    const result = calculateSuggestion(makeRow({ usage_partial: true }), NOW);
+    expect(hasReason(result, /REFILL_HISTORY_UNAVAILABLE/)).toBe(true);
+  });
+
   it("surfaces excluded future-dated logs as a data-quality warning", () => {
     const result = calculateSuggestion(makeRow({
       future_dispense_log_count: 3,
-      dispensed_14d: 14,
-      dispense_observation_days: 14,
+      usage_daily_demand: 1,
+      usage_record_days: 4,
+      usage_span_days: 28,
     }), NOW);
     expect(fields(result).data_quality).toMatchObject({ future_dispense_log_count: 3 });
     expect(hasReason(result, /FUTURE_DISPENSE_LOGS_EXCLUDED|future/i)).toBe(true);

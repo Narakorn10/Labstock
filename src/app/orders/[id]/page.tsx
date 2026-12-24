@@ -102,6 +102,7 @@ const reviewReasonLabels: Record<string, string> = {
   NO_ORDER_POLICY: "ยังไม่ได้ตั้งนโยบายสั่งซื้อ (สั่งแบบกำหนดเอง)",
   MISSING_APPROVED_CYCLE_QTY: "ยังไม่มีจำนวนสั่งที่อนุมัติต่อรอบ",
   POLICY_DYNAMIC_VARIANCE: "จำนวนจากการใช้จริงต่างจากนโยบาย",
+  REFILL_HISTORY_UNAVAILABLE: "อ่านประวัติเบิกเติม/นับคลังไม่ได้ ยอดใช้อาจต่ำกว่าจริง",
 };
 
 export default function PODetailPage() {

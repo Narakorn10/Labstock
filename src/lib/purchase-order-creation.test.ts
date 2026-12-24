@@ -25,8 +25,8 @@ function suggestion(overrides: Record<string, unknown> = {}) {
     source_verification_status: "VERIFIED",
     inventory_lots: [],
     on_order_lots: [],
-    dispensed_14d: 0,
-    dispense_observation_days: 0,
+    usage_daily_demand: 0,
+    usage_span_days: 0,
     ...overrides,
   }, new Date("2026-08-10T00:00:00.000Z"));
 }
