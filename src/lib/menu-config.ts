@@ -55,6 +55,7 @@ const ALL_NAVIGATION_GROUPS: NavigationGroup[] = [
       { id: "dispense", name: "Dispense (เบิกจ่าย)", label: "Dispense", href: "/dispense", icon: HandHelping },
       { id: "receive", name: "Receive (รับเข้า)", label: "Receive Stock", href: "/receive", icon: PackagePlus },
       { id: "count", name: "Stock Count (นับ)", label: "Stock Count", href: "/count", icon: CheckCircle2 },
+      { id: "count_central", name: "นับสต๊อกกลาง", label: "Central Count", href: "/count/central", icon: ClipboardList },
       { id: "lot_labels", name: "ปริ้น QR Lot", label: "Print Lot QR Labels", href: "/labels", icon: QrCode },
       { id: "borrow", name: "ระบบยืม (Borrow)", label: "Borrow System", href: "/borrow", icon: ArrowDownToLine },
       { id: "lend", name: "ระบบให้ยืม (Lend)", label: "Lend System", href: "/lend", icon: ArrowUpFromLine },

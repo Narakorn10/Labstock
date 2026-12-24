@@ -18,16 +18,18 @@ export type ChangesProblem = "NO_REASON" | "NO_LOT" | "BAD_QTY" | "OVER_LOT" | "
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 export const totalQty = (lots: Array<{ qty: number }>) => round(lots.reduce((total, lot) => total + Number(lot.qty), 0));
 
-export function defaultChanges(lots: RefillLot[], counted: number, reason: CentralReason | null, today: string): LotChange[] {
+/** preferred: the lot the user picked. It gets the surplus, or is taken from first. */
+export function defaultChanges(lots: RefillLot[], counted: number, reason: CentralReason | null, today: string, preferred: number | null = null): LotChange[] {
   const diff = round(counted - totalQty(lots));
   if (diff === 0 || lots.length === 0) return [];
   if (diff > 0) {
     const latest = [...lots].sort((a, b) => (b.receivedOn || "").localeCompare(a.receivedOn || "") || b.inventoryId - a.inventoryId)[0];
-    return [{ inventoryId: latest.inventoryId, delta: diff }];
+    return [{ inventoryId: lots.some((lot) => lot.inventoryId === preferred) ? preferred! : latest.inventoryId, delta: diff }];
   }
   const fefo = sortFefo(lots);
   // A box taken for work was most likely usable; expired or damaged and wrong counts point at the oldest first.
-  const order = reason === "UNRECORDED_USE" ? [...fefo].sort((a, b) => Number(isExpired(a, today)) - Number(isExpired(b, today))) : fefo;
+  const ruled = reason === "UNRECORDED_USE" ? [...fefo].sort((a, b) => Number(isExpired(a, today)) - Number(isExpired(b, today))) : fefo;
+  const order = [...ruled].sort((a, b) => Number(b.inventoryId === preferred) - Number(a.inventoryId === preferred));
   const changes: LotChange[] = [];
   let remaining = -diff;
   for (const lot of order) {

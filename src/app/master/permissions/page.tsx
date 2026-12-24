@@ -27,6 +27,7 @@ const ALL_MENUS = [
   { id: 'dispense', label: 'Dispense', icon: Box },
   { id: 'receive', label: 'Receive Stock', icon: Box },
   { id: 'count', label: 'Stock Count', icon: Check },
+  { id: 'count_central', label: 'นับสต๊อกกลาง', icon: Check },
   { id: 'borrow', label: 'Borrow System', icon: RefreshCw },
   { id: 'lend', label: 'Lend System', icon: RefreshCw },
   { id: 'orders', label: 'Purchase Orders', icon: ShoppingCart },
