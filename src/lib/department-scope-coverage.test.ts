@@ -23,7 +23,7 @@ import { describe, expect, it } from "vitest";
 export const DEPARTMENT_TABLES = [
   "master_data", "inventory", "logs", "vendors", "vendor_item_aliases", "purchase_orders", "shipments",
   "shipment_batches", "count_sessions", "count_work_orders", "reagent_loans", "barcode_pattern_v2",
-  "barcode_patterns", "notification_outbox", "reagent_types", "job_types", "machine_types", "lab_profile",
+  "barcode_patterns", "notification_outbox", "reagent_types", "job_types", "machine_types", "lab_profile", "central_counts",
 ];
 
 // Paths are relative to the repo root, forward slashes, sorted.

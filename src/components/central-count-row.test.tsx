@@ -1,0 +1,45 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { emptyDraft, evaluateRow } from "@/lib/central-count-view";
+import type { RefillLot } from "@/lib/refill-allocation";
+import CentralCountRow from "./central-count-row";
+
+const lots: RefillLot[] = [
+  { inventoryId: 1, lotNo: "L1", expDate: "2027-01-01", receivedOn: "2026-09-01", qty: 3 },
+  { inventoryId: 2, lotNo: "L2", expDate: "2027-06-01", receivedOn: "2026-11-01", qty: 7 },
+];
+const html = (patch: Partial<ReturnType<typeof emptyDraft>>, stock = lots, note?: string) => {
+  const draft = { ...emptyDraft(), ...patch };
+  return renderToStaticMarkup(
+    <CentralCountRow itemId="R1" name="GLUCOSE" unit="กล่อง" lots={stock} draft={draft} result={evaluateRow("R1", stock, draft, "2026-12-24")} age="ยังไม่เคยนับคลัง" note={note} onChange={() => undefined} />,
+  );
+};
+
+describe("CentralCountRow", () => {
+  it("shows the system quantity and offers one tap for a match", () => {
+    expect(html({})).toContain("ในระบบ 10 กล่อง");
+    expect(html({})).toContain(">ตรง<");
+    expect(html({})).toContain('type="text"');
+  });
+  it("shows the three reasons and the lot picker on a shortage only", () => {
+    const short = html({ text: "8" });
+    for (const reason of ["หยิบไปไม่ได้บันทึก", "หมดอายุ/เสีย", "รับหรือนับผิด"]) expect(short).toContain(reason);
+    expect(short).not.toContain("หักจาก");
+    expect(html({ text: "8", reason: "COUNT_ERROR" })).toContain("หักจาก Lot L1 (2)");
+    expect(html({ text: "10" })).not.toContain("หยิบไปไม่ได้บันทึก");
+  });
+  it("offers a lot but no reason on a surplus", () => {
+    expect(html({ text: "12" })).toContain("เพิ่มเข้า");
+    expect(html({ text: "12" })).not.toContain("หมดอายุ/เสีย");
+  });
+  it("empties a number that was typed against older stock", () => {
+    const stale = html({ text: "8", seen: [{ inventoryId: 1, qty: 9 }] });
+    expect(stale).toContain("ยอดเปลี่ยน ให้นับใหม่");
+    expect(stale).toContain('value=""');
+  });
+  it("explains a bad entry, a reagent without lots and a changed stock", () => {
+    expect(html({ text: "2.5" })).toContain("ใส่ได้เฉพาะจำนวนเต็ม");
+    expect(html({ text: "1" }, [])).toContain("รับเข้า");
+    expect(html({}, lots, "ยอดเปลี่ยน ให้นับใหม่")).toContain("ยอดเปลี่ยน ให้นับใหม่");
+  });
+});
