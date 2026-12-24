@@ -3,7 +3,7 @@
 import { bangkokToday } from "@/lib/bangkok-date";
 import { checkChanges, defaultChanges, totalQty, type CentralReason, type LotQty } from "@/lib/central-count";
 import type { CentralEntry } from "@/lib/central-count-store";
-import { parseCountInput, stepCount } from "@/lib/count-entry";
+import { OTHER, parseCountInput, stepCount } from "@/lib/count-entry";
 import type { RefillLot } from "@/lib/refill-allocation";
 
 /** lotId is the lot the user picked; null means the rule picks. */
@@ -73,4 +73,28 @@ export function countedAgo(countedAt: string | undefined, today: string): string
   if (!countedAt) return "ยังไม่เคยนับคลัง";
   const days = Math.round((Date.parse(today) - Date.parse(bangkokToday(new Date(countedAt)))) / 86_400_000);
   return days <= 0 ? "นับคลังวันนี้" : `ยังไม่ได้นับคลัง ${days} วัน`;
+}
+
+type GroupRow = { item: { machineType: string; reagentType: string }; result: { status: RowResult["status"] } };
+export type TypeSection<T> = { type: string; rows: T[]; counted: number; total: number };
+export type MachineSection<T> = { machine: string; types: TypeSection<T>[]; counted: number; total: number };
+
+/** By name, with the "no machine / no type" group last, so headings stay put after a save. */
+function sections<T extends GroupRow>(rows: T[], key: (row: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const name = key(row)?.trim() || OTHER;
+    groups.set(name, [...(groups.get(name) ?? []), row]);
+  }
+  return [...groups]
+    .sort(([a], [b]) => Number(a === OTHER) - Number(b === OTHER) || a.localeCompare(b, "th"))
+    .map(([name, members]) => ({ name, rows: members, counted: members.filter((row) => row.result.status === "ready").length, total: members.length }));
+}
+
+/** Machine, then reagent type; rows keep the order they arrive in. */
+export function groupRows<T extends GroupRow>(rows: T[]): MachineSection<T>[] {
+  return sections(rows, (row) => row.item.machineType).map(({ name, rows: members, counted, total }) => ({
+    machine: name, counted, total,
+    types: sections(members, (row) => row.item.reagentType).map(({ name: type, ...section }) => ({ type, ...section })),
+  }));
 }

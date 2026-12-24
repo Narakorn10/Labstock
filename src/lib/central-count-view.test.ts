@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, oldestFirst, parseDrafts, saveInChunks, stepBoxes } from "./central-count-view";
+import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, groupRows, oldestFirst, parseDrafts, saveInChunks, stepBoxes } from "./central-count-view";
 import type { RefillLot } from "./refill-allocation";
 
 const today = "2026-12-24";
@@ -107,4 +107,30 @@ describe("ordering and age", () => {
     expect(countedAgo("2026-12-23T18:00:00Z", today)).toBe("นับคลังวันนี้");
     expect(countedAgo("2026-12-14T05:00:00Z", today)).toBe("ยังไม่ได้นับคลัง 10 วัน");
   });
+});
+
+describe("groupRows", () => {
+  const row = (itemId: string, machineType: string, reagentType: string, status: "ready" | "empty" | "need_reason" = "empty") =>
+    ({ itemId, item: { machineType, reagentType }, result: { status } });
+  const shape = (groups: ReturnType<typeof groupRows<ReturnType<typeof row>>>) =>
+    groups.map((machine) => [machine.machine, machine.types.map((type) => [type.type, type.rows.map((r) => r.itemId)])]);
+
+  it("puts machine, then type, both by name, and keeps the given order inside a type", () => {
+    const groups = groupRows([row("3", "XN", "Reagent"), row("1", "AU", "Control"), row("2", "XN", "Calibrator"), row("4", "XN", "Reagent")]);
+    expect(shape(groups)).toEqual([
+      ["AU", [["Control", ["1"]]]],
+      ["XN", [["Calibrator", ["2"]], ["Reagent", ["3", "4"]]]],
+    ]);
+  });
+  it("puts a missing machine or type under อื่นๆ, last", () => {
+    const groups = groupRows([row("1", "  ", ""), row("2", "โคบาส", "Reagent"), row("3", "AU", ""), row("4", "AU", "ยา")]);
+    expect(groups.map((g) => g.machine)).toEqual(["โคบาส", "AU", "อื่นๆ"]);
+    expect(groups[1].types.map((t) => t.type)).toEqual(["ยา", "อื่นๆ"]);
+  });
+  it("counts only rows that are ready to save", () => {
+    const [machine] = groupRows([row("1", "AU", "A", "ready"), row("2", "AU", "A", "need_reason"), row("3", "AU", "B", "ready"), row("4", "AU", "B")]);
+    expect(machine).toMatchObject({ counted: 2, total: 4 });
+    expect(machine.types.map((t) => [t.counted, t.total])).toEqual([[1, 2], [1, 2]]);
+  });
+  it("is empty for no rows", () => expect(groupRows([])).toEqual([]));
 });

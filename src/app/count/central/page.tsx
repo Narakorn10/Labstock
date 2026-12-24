@@ -12,7 +12,7 @@ import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { totalQty } from "@/lib/central-count";
 import type { CentralCountState } from "@/lib/central-count-store";
-import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, oldestFirst, parseDrafts, saveInChunks, type RowDraft } from "@/lib/central-count-view";
+import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, groupRows, oldestFirst, parseDrafts, saveInChunks, type RowDraft } from "@/lib/central-count-view";
 import { inGroup, keepAvailable, machineGroups, splitByUse, typeGroups } from "@/lib/count-entry";
 
 type Scope = "dispense" | "count" | "all";
@@ -87,6 +87,8 @@ export default function CentralCountPage() {
     return oldestFirst(rows.filter((row) => ids.has(row.itemId) && terms.every((term) => `${row.itemId} ${row.name} ${row.item.qrCode || ""}`.toLowerCase().includes(term))), state?.lastCounted ?? {});
   }, [rows, reagents, pool, machines, types, search, state]);
 
+  const sections = useMemo(() => groupRows(visible), [visible]);
+
   const ready = rows.filter((row) => row.result.status === "ready");
   const unfinished = rows.filter((row) => row.result.status !== "ready" && row.result.status !== "empty");
   const changed = ready.filter((row) => row.result.diff !== 0);
@@ -150,9 +152,28 @@ export default function CentralCountPage() {
           <div className="relative min-w-0 flex-1"><Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-muted" size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="ค้นหารหัส หรือชื่อ" className="min-h-11 w-full rounded-[10px] border border-line bg-white pl-10 pr-3 text-base outline-none focus:border-gray-400" /></div>
           <button type="button" onClick={() => setFilterOpen(true)} className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[10px] border px-3.5 text-sm font-medium ${activeCount ? "border-ink bg-ink text-white" : "border-line bg-white text-ink"}`}><SlidersHorizontal size={16} />ตัวกรอง{activeCount ? ` (${activeCount})` : ""}</button>
         </div>
-        <div className="grid gap-3 lg:grid-cols-2">
-          {visible.map((row) => <CentralCountRow key={row.itemId} itemId={row.itemId} name={row.name} unit={row.item.unit} minThreshold={row.item.minThreshold || 0} lots={row.lots} draft={row.draft} result={row.result} age={countedAgo(state.lastCounted[row.itemId], today)} note={notes[row.itemId]} disabled={saving} onChange={(draft) => setDraft(row.itemId, draft)} />)}
-        </div>
+        {sections.map((machine) => (
+          <section key={machine.machine} aria-label={`เครื่อง ${machine.machine}`} className="space-y-3 pt-2">
+            <div className="flex items-baseline justify-between gap-3 border-b-2 border-ink pb-1.5">
+              <h2 className="min-w-0 text-lg font-semibold text-ink">{machine.machine}</h2>
+              <p className="shrink-0 text-sm text-ink-muted">กรอกแล้ว {machine.counted}/{machine.total}</p>
+            </div>
+            {machine.types.map((type) => (
+              <div key={type.type} className="space-y-2">
+                {/* A second "อื่นๆ" under "อื่นๆ" says nothing. */}
+                {!(machine.types.length === 1 && type.type === machine.machine) && (
+                  <h3 className="flex items-baseline justify-between gap-3 rounded-[10px] bg-gray-200 px-3 py-1.5 text-sm font-medium text-ink">
+                    <span className="min-w-0">{type.type}</span>
+                    <span className="shrink-0 text-xs text-ink-muted">{type.counted}/{type.total}</span>
+                  </h3>
+                )}
+                <div className="grid gap-3 lg:grid-cols-2">
+                  {type.rows.map((row) => <CentralCountRow key={row.itemId} itemId={row.itemId} name={row.name} unit={row.item.unit} minThreshold={row.item.minThreshold || 0} lots={row.lots} draft={row.draft} result={row.result} age={countedAgo(state.lastCounted[row.itemId], today)} note={notes[row.itemId]} disabled={saving} onChange={(draft) => setDraft(row.itemId, draft)} />)}
+                </div>
+              </div>
+            ))}
+          </section>
+        ))}
         {visible.length === 0 && <p className="rounded-2xl border border-line bg-white p-6 text-center text-sm text-ink-muted">ไม่มีน้ำยาในกลุ่มนี้</p>}
       </>}
 
