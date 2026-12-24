@@ -37,6 +37,7 @@ export const APP_EVENT_ACTION_LABELS: Record<string, string> = {
   "count.edit": "นับสต็อก: แก้ไขใบงาน",
   "count.cancel": "นับสต็อก: ยกเลิกใบงาน",
   "count.confirm": "นับสต็อก: ยืนยันเบิกเติม",
+  "central_count.save": "นับคลังกลาง: บันทึกผลนับ",
   dispense: "เบิกน้ำยา",
   receive: "รับเข้าน้ำยา",
   "mobile.confirm": "ยืนยันผ่านมือถือ/LINE",
