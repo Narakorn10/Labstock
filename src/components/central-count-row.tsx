@@ -62,7 +62,7 @@ export default function CentralCountRow({ itemId, name, unit, lots, draft, resul
           </div>
         </fieldset>
       )}
-      {result.diff !== 0 && lots.length > 0 && (
+      {changes.length > 0 && (
         <div className="mt-3">
           <p className="text-xs text-ink-muted">
             {result.diff > 0 ? `เกิน ${result.diff} ${unit} เพิ่มเข้า` : "หักจาก"}{" "}

@@ -24,7 +24,8 @@ describe("CentralCountRow", () => {
   it("shows the three reasons and the lot picker on a shortage only", () => {
     const short = html({ text: "8" });
     for (const reason of ["หยิบไปไม่ได้บันทึก", "หมดอายุ/เสีย", "รับหรือนับผิด"]) expect(short).toContain(reason);
-    expect(short).toContain("หักจาก");
+    expect(short).not.toContain("หักจาก");
+    expect(html({ text: "8", reason: "COUNT_ERROR" })).toContain("หักจาก Lot L1 (2)");
     expect(html({ text: "10" })).not.toContain("หยิบไปไม่ได้บันทึก");
   });
   it("offers a lot but no reason on a surplus", () => {
