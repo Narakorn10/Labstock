@@ -2,6 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { PGlite, types } from "@electric-sql/pglite";
 import { DEPT_A, DEPT_B, seedTwoDepartments } from "@/test/department-fixtures";
 import { createPgliteSql, type PgliteSql } from "@/test/pglite-sql";
+import { COUNT_WORK_ORDER_CHILD_DDL } from "@/test/count-work-order-tables";
+import { readFileSync } from "node:fs";
 
 // getPurchaseOrderSuggestions per department, against a real in-memory Postgres with the production schema + v30-v35.
 
@@ -47,6 +49,8 @@ beforeAll(async () => {
       source_verification_status TEXT NOT NULL DEFAULT 'VERIFIED', revision INTEGER NOT NULL DEFAULT 1
     );
   `);
+  await db.db.exec(COUNT_WORK_ORDER_CHILD_DDL);
+  await db.db.exec(readFileSync("upgrade_v39_central_counts.sql", "utf8"));
 }, 120_000);
 
 afterAll(async () => {
@@ -66,6 +70,8 @@ beforeEach(async () => {
     DELETE FROM logs;
     DELETE FROM inventory;
     DELETE FROM reagent_order_policy;
+    DELETE FROM count_work_orders;
+    DELETE FROM central_counts;
     UPDATE master_data SET is_active = TRUE;
     INSERT INTO inventory (item_id, lot_no, exp_date, quantity, received_on, department_id) VALUES
       ('LAB-000001', 'LA1', CURRENT_DATE + 200, 3, '2026-09-01', ${DEPT_A}),
@@ -103,25 +109,94 @@ describe("getPurchaseOrderSuggestions by department", () => {
   });
 
   it("inventory and dispense usage are limited to the department's own rows", async () => {
-    // A's own dispensing: 2 today (beforeEach) + 6 ten days ago => 8 over an 11-day span, 2 calendar days (live usage eligible).
-    // Stray rows stamped department B for an item owned by A must not count for A: B's stray log sits INSIDE the 14-day
-    // window (3 days ago), so a leak would raise dispensed_14d to 48 and the observed calendar days to 3.
+    // A's own dispensing: 2 today (beforeEach) + 4 ten days ago + 6 thirty days ago => 12 over 31 days, 3 recorded days.
+    // Stray rows stamped department B for an item owned by A must not count for A.
     await db.db.exec(`
       INSERT INTO inventory (item_id, lot_no, exp_date, quantity, received_on, department_id)
         VALUES ('LAB-000001', 'STRAY', CURRENT_DATE + 100, 50, '2026-09-01', ${DEPT_B});
-      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp)
-        VALUES ('LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 6, 'solo1', ${DEPT_A}, NOW() - INTERVAL '10 days');
-      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp)
-        VALUES ('LAB-000001', 'Reagent 1', 'STRAY', '${DISPENSE}', 40, 'solo2', ${DEPT_B}, NOW() - INTERVAL '3 days');
+      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp) VALUES
+        ('LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 4, 'solo1', ${DEPT_A}, NOW() - INTERVAL '10 days'),
+        ('LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 6, 'solo1', ${DEPT_A}, NOW() - INTERVAL '30 days'),
+        ('LAB-000001', 'Reagent 1', 'STRAY', '${DISPENSE}', 40, 'solo2', ${DEPT_B}, NOW() - INTERVAL '3 days');
     `);
     const a = await getPurchaseOrderSuggestions(db as never, { ...all, itemIds: ["LAB-000001"] }, { mode: "one", departmentId: DEPT_A });
     expect(a).toHaveLength(1);
     expect(Number(a[0].quantity)).toBe(3);
-    expect(a[0].data_quality).toMatchObject({ observation_span_days: 11, observed_calendar_days: 2, live_usage_eligible: true });
+    expect(a[0].data_quality).toMatchObject({ observation_span_days: 31, observed_calendar_days: 3, live_usage_eligible: true });
     expect(a[0].calculation_breakdown.demandSource).toBe("actual_dispense_history");
-    expect(a[0].monthly_target_boxes).toBeCloseTo((8 / 11) * 30, 1); // 8 boxes in 11 days, NOT (8 + 40)
+    expect(a[0].monthly_target_boxes).toBeCloseTo((12 / 31) * 30, 1); // NOT including B's 40
     const b = await getPurchaseOrderSuggestions(db as never, { ...all, itemIds: ["LAB-000001"] }, { mode: "one", departmentId: DEPT_B });
     expect(b).toEqual([]); // the item belongs to A: the master_data filter hides it from B
+  });
+
+  // One count work order with a refill of `qty`, saved `daysAgo` days ago.
+  const refill = (department: number, daysAgo: number, qty: number) => db.db.exec(`
+    WITH w AS (
+      INSERT INTO count_work_orders (owner_username, job_type, status, department_id)
+        VALUES ('solo', 'J${department}-${daysAgo}', 'CONFIRMED', ${department}) RETURNING id
+    ), i AS (
+      INSERT INTO count_work_order_items (work_order_id, item_id, name, weekly_target, counted_qty, required_qty)
+        SELECT id, 'lab-000001', 'Reagent 1', ${qty}, 0, ${qty} FROM w RETURNING id
+    )
+    INSERT INTO count_work_order_allocations (work_order_item_id, inventory_id, qty, created_at)
+      SELECT id, 1, ${qty}, NOW() - INTERVAL '${daysAgo} days' FROM i;
+  `);
+  const oneA = () => getPurchaseOrderSuggestions(db as never, { ...all, itemIds: ["LAB-000001"] }, { mode: "one", departmentId: DEPT_A });
+
+  it("counts the department's own refills and unrecorded use, not another department's", async () => {
+    await db.db.exec("DELETE FROM logs");
+    await refill(DEPT_A, 29, 7);
+    await refill(DEPT_A, 15, 14);
+    await refill(DEPT_A, 1, 14);
+    await refill(DEPT_B, 8, 500);
+    await db.db.exec(`
+      INSERT INTO central_counts (item_id, system_qty, counted_qty, reason, counted_by, department_id, counted_at) VALUES
+        ('LAB-000001', 20, 6, 'UNRECORDED_USE', 'solo1', ${DEPT_A}, NOW() - INTERVAL '2 days'),
+        ('LAB-000001', 900, 0, 'UNRECORDED_USE', 'solo2', ${DEPT_B}, NOW() - INTERVAL '2 days'),
+        ('LAB-000001', 900, 0, 'EXPIRED_DAMAGED', 'solo1', ${DEPT_A}, NOW() - INTERVAL '3 days');
+    `);
+    const [row] = await oneA();
+    expect(row.data_quality).toMatchObject({ observed_calendar_days: 4, live_usage_eligible: true });
+    expect(row.monthly_target_boxes).toBeGreaterThan(20);
+    expect(row.monthly_target_boxes).toBeLessThan(60);
+    expect(row.review_reasons).not.toContain("REFILL_HISTORY_UNAVAILABLE");
+  });
+
+  it("still suggests from direct dispense when the count tables are missing, without a warning", async () => {
+    await db.db.exec("ALTER TABLE central_counts RENAME TO central_counts_off");
+    try {
+      const [row] = await oneA();
+      expect(row.data_quality).toMatchObject({ observed_calendar_days: 1 });
+      expect(row.review_reasons).not.toContain("REFILL_HISTORY_UNAVAILABLE");
+    } finally {
+      await db.db.exec("ALTER TABLE central_counts_off RENAME TO central_counts");
+    }
+  });
+
+  it("warns when the refill history cannot be read", async () => {
+    await db.db.exec("ALTER TABLE count_work_order_audit RENAME COLUMN action TO action_off");
+    try {
+      const [row] = await oneA();
+      expect(row.review_reasons).toContain("REFILL_HISTORY_UNAVAILABLE");
+    } finally {
+      await db.db.exec("ALTER TABLE count_work_order_audit RENAME COLUMN action_off TO action");
+    }
+  });
+
+  it("reads usage days on the Thai calendar, not UTC", async () => {
+    // 00:30 in Bangkok is still the previous day in UTC.
+    await db.db.exec(`
+      DELETE FROM logs;
+      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp)
+      SELECT 'LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 1, 'solo1', ${DEPT_A},
+             ((NOW() AT TIME ZONE 'Asia/Bangkok')::date - d.ago + TIME '00:30') AT TIME ZONE 'Asia/Bangkok'
+      FROM (VALUES (30), (20)) AS d(ago);
+      INSERT INTO logs (item_id, name, lot_no, action, quantity, username, department_id, timestamp)
+      SELECT 'LAB-000001', 'Reagent 1', 'LA1', '${DISPENSE}', 1, 'solo1', ${DEPT_A},
+             ((NOW() AT TIME ZONE 'Asia/Bangkok')::date - 2 + TIME '12:00') AT TIME ZONE 'Asia/Bangkok';
+    `);
+    const [row] = await oneA();
+    expect(row.data_quality).toMatchObject({ observation_span_days: 29, observed_calendar_days: 3 });
   });
 
   // Parity with PO creation: purchase-order-creation.ts recomputes current_open in one big INSERT ... SELECT and compares it

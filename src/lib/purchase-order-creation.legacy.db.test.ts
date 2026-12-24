@@ -40,7 +40,7 @@ function suggestion() {
     orders_per_month: 2, lead_time_days: 7, safety_stock_boxes: 0,
     min_order_qty_boxes: 1, order_multiple_boxes: 1,
     source_verification_status: "VERIFIED", inventory_lots: [], on_order_lots: [],
-    committed_no_eta_qty: 0, dispensed_14d: 0, dispense_observation_days: 0,
+    committed_no_eta_qty: 0, usage_daily_demand: 0, usage_span_days: 0,
   }, new Date("2026-08-10T00:00:00.000Z"));
 }
 
