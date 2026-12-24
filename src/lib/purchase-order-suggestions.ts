@@ -106,6 +106,8 @@ export type SuggestionRow = {
   usage_span_days?: unknown;
   /** True when part of the usage history could not be read, so demand may be understated. */
   usage_partial?: unknown;
+  /** True when the item's count refills are all too old to use. */
+  usage_stale?: unknown;
   future_dispense_log_count?: unknown;
   /** Omitted by callers that only pass policy rows; treated as configured. */
   policy_configured?: unknown;
@@ -272,6 +274,7 @@ function warningForReviewReason(reason: string) {
   const messages: Record<string, string> = {
     NO_DISPENSE_HISTORY: "No recorded usage (dispense, count refill or unrecorded use) was found in the last 60 days.",
     INSUFFICIENT_DISPENSE_HISTORY: "Usage was recorded on fewer than three days or over less than 21 days, so the higher of policy and measured demand was used.",
+    REFILL_HISTORY_STALE: "No count refill in the last 60 days, so the higher of policy and measured demand was used.",
     REFILL_HISTORY_UNAVAILABLE: "Count refill or central-count history could not be read, so the higher of policy and measured demand was used.",
     FUTURE_DISPENSE_LOGS_EXCLUDED: "Future-dated dispensing logs were excluded from the live-usage calculation.",
     OPEN_PURCHASE_ORDER_WITHOUT_ETA: "There are committed purchase orders without ETA, so they were not counted in projected arrivals.",
@@ -323,7 +326,7 @@ export function calculateSuggestion(row: SuggestionRow, now = new Date()): Purch
         ? theoreticalMonthlyQty
         : fallbackMonthlyTarget;
   // Weak history (too short, or partly unreadable) may understate usage, so it can raise the demand but never lower it.
-  const usageTrusted = liveUsageEligible && row.usage_partial !== true;
+  const usageTrusted = liveUsageEligible && row.usage_partial !== true && row.usage_stale !== true;
   const measuredMonthly = usageDailyDemand * DAYS_PER_MONTH;
   const useMeasured = usageTrusted || measuredMonthly > policyMonthlyTarget;
   const monthlyTargetBoxes = useMeasured ? measuredMonthly : policyMonthlyTarget;
@@ -428,6 +431,7 @@ export function calculateSuggestion(row: SuggestionRow, now = new Date()): Purch
   else if (!liveUsageEligible) reviewReasons.push("INSUFFICIENT_DISPENSE_HISTORY");
   if (futureDispenseLogCount > 0) reviewReasons.push("FUTURE_DISPENSE_LOGS_EXCLUDED");
   if (row.usage_partial === true) reviewReasons.push("REFILL_HISTORY_UNAVAILABLE");
+  if (row.usage_stale === true) reviewReasons.push("REFILL_HISTORY_STALE");
   if (committedNoEtaQty > 0) reviewReasons.push("OPEN_PURCHASE_ORDER_WITHOUT_ETA");
   if (overdueOnOrderQty > 0) reviewReasons.push("OVERDUE_OPEN_PURCHASE_ORDER");
   if (expediteRequired) reviewReasons.push("STOCKOUT_BEFORE_LEAD_TIME");
@@ -712,7 +716,7 @@ async function fetchUsage(sql: SqlClient, scope: DepartmentScope, now = new Date
     return value;
   };
   for (const [key, item] of usage) {
-    Object.assign(fieldsFor(key), { usage_daily_demand: item.dailyDemand, usage_record_days: item.recordDays, usage_span_days: item.spanDays });
+    Object.assign(fieldsFor(key), { usage_daily_demand: item.dailyDemand, usage_record_days: item.recordDays, usage_span_days: item.spanDays, usage_stale: item.stale });
   }
   for (const row of dispenseRows) {
     if (String(row.date) <= today) continue;

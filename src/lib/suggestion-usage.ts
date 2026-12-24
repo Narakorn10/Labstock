@@ -10,11 +10,17 @@ const RECENT_DAYS = 30;
 const RECENT_WEIGHT = 0.6;
 /** Below this many days the older part is too thin to carry 40% of the weight. */
 const MIN_OLDER_DAYS = 14;
-/** Fewest days direct dispense or a central-count shortage is divided by, so one entry is never read as a daily rate. */
+/** Fewest days any source is divided by, so one entry is never read as a daily rate. */
 const MIN_AVERAGING_DAYS = 21;
 
 export type DirectDispense = { itemId: string; date: string; qty: number };
-export type ItemUsage = { dailyDemand: number; recordDays: number; spanDays: number };
+export type ItemUsage = {
+  dailyDemand: number;
+  recordDays: number;
+  spanDays: number;
+  /** True when the item has refills that are all too old to use, so the rest may understate its usage. */
+  stale: boolean;
+};
 
 export type UsageInput = {
   /** Thai calendar day, YYYY-MM-DD */
@@ -50,7 +56,7 @@ function add(source: Source, date: string, qty: number) {
 }
 
 /** Boxes a day of one source, averaged from `first` (or its own first day of data) to the end of its window. */
-function dailyRate({ byDay, end }: Source, minDays: number, first?: string) {
+function dailyRate({ byDay, end }: Source, first?: string) {
   if (byDay.size === 0) return 0;
   const length = daysBetween(first ?? [...byDay.keys()].sort()[0], end) + 1;
   const recentStart = addDays(end, -(RECENT_DAYS - 1));
@@ -63,7 +69,7 @@ function dailyRate({ byDay, end }: Source, minDays: number, first?: string) {
   const olderDays = length - RECENT_DAYS;
   return olderDays >= MIN_OLDER_DAYS
     ? RECENT_WEIGHT * (recent / RECENT_DAYS) + (1 - RECENT_WEIGHT) * ((total - recent) / olderDays)
-    : total / Math.max(length, minDays);
+    : total / Math.max(length, MIN_AVERAGING_DAYS);
 }
 
 /** A count spreads over the days before it, so its window stops the day before the latest count. */
@@ -99,10 +105,12 @@ export function summarizeUsage({ today, direct, refills, unrecorded }: UsageInpu
       .flatMap((source) => [...source.byDay.keys()])
       .filter((date) => date >= dispensed.start)
       .sort()[0];
-    const dailyDemand =
-      dailyRate(dispensed, MIN_AVERAGING_DAYS, firstSeen) +
-      dailyRate(refilled, 1) +
-      dailyRate(shortages, MIN_AVERAGING_DAYS);
+    // A count that needed nothing is evidence of no usage, so refills are averaged from the first count in the window.
+    const firstRefill = [...refilled.byDay.keys(), ...itemRefills.map((event) => event.date)]
+      .filter((date) => date >= refilled.start && date <= refilled.end)
+      .sort()[0];
+    const dailyDemand = dailyRate(dispensed, firstSeen) + dailyRate(refilled, firstRefill) + dailyRate(shortages);
+    const stale = !refilled.byDay.size && itemRefills.some((event) => event.qty > 0);
 
     // Days somebody actually wrote something down (a spread fills every day, so it cannot measure this).
     const counted = (events: CountEvent[], source: Source) => events
@@ -118,6 +126,7 @@ export function summarizeUsage({ today, direct, refills, unrecorded }: UsageInpu
       dailyDemand,
       recordDays: records.length,
       spanDays: records.length ? daysBetween(records[0], records[records.length - 1]) + 1 : 0,
+      stale,
     });
   }
   return result;

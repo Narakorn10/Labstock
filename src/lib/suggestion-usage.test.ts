@@ -44,6 +44,22 @@ describe("summarizeUsage", () => {
     expect(run({ refills: [count(70, 14)] })).toBeUndefined();
   });
 
+  it("flags history as stale when refills are too old to use, so it cannot lower the demand", () => {
+    const direct3 = [direct(1, 1), direct(15, 1), direct(30, 1)];
+    expect(run({ direct: direct3, refills: [count(66, 7), count(59, 7)] })!.stale).toBe(false);
+    expect(run({ direct: direct3, refills: [count(67, 7), count(60, 7)] })!.stale).toBe(true);
+  });
+
+  it("never divides refills by fewer than 21 days", () => {
+    expect(run({ refills: [count(1, 21)] })!.dailyDemand).toBeCloseTo(1, 5);
+  });
+
+  it("averages refills from the first count in the window, including counts that needed nothing", () => {
+    const zeros = [49, 42, 35, 28, 21, 14, 7].map((days) => count(days + 1, 0));
+    const usage = run({ refills: [...zeros, count(1, 7)] })!;
+    expect(usage.dailyDemand).toBeCloseTo(0.6 * (7 / 30), 5); // 49 days: weighted, all of it in the last 30
+  });
+
   it("never divides thin direct history by fewer than 21 days", () => {
     expect(run({ direct: [direct(0, 21)] })!.dailyDemand).toBeCloseTo(1, 5);
   });

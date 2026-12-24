@@ -370,6 +370,12 @@ describe("calculateSuggestion v5 policy and live-demand contract", () => {
     expect(calculateSuggestion(makeRow(usage), NOW).monthly_target_boxes).toBeCloseTo(monthly, 5);
   });
 
+  it("does not let stale refill history lower the demand, and says so", () => {
+    const result = calculateSuggestion(makeRow({ usage_daily_demand: 0.1, usage_record_days: 3, usage_span_days: 30, usage_stale: true }), NOW);
+    expect(result.monthly_target_boxes).toBe(5);
+    expect(hasReason(result, /REFILL_HISTORY_STALE/)).toBe(true);
+  });
+
   it("warns when part of the usage history could not be read", () => {
     const result = calculateSuggestion(makeRow({ usage_partial: true }), NOW);
     expect(hasReason(result, /REFILL_HISTORY_UNAVAILABLE/)).toBe(true);
