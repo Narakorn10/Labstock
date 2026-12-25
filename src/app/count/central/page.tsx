@@ -114,7 +114,7 @@ export default function CentralCountPage() {
       setNotes((current) => Object.fromEntries([
         ...Object.entries(current).filter(([id]) => !done.has(id)),
         ...redo.map((result) => [result.itemId, "ยอดเปลี่ยนระหว่างนับ (มีการเบิกหรือรับเข้า) ให้นับใหม่"]),
-        ...failed.map((result) => [result.itemId, result.status === "ERROR" ? "ระบบบันทึกไม่สำเร็จ ลองอีกครั้ง" : "บันทึกไม่ได้ ตรวจตัวเลขแล้วลองอีกครั้ง"]),
+        ...failed.map((result) => [result.itemId, result.message ?? (result.status === "ERROR" ? "ระบบบันทึกไม่สำเร็จ ลองอีกครั้ง" : "บันทึกไม่ได้ ตรวจตัวเลขแล้วลองอีกครั้ง")]),
       ]));
       setMessage(`บันทึกแล้ว ${done.size} รายการ${redo.length ? ` · ให้นับใหม่ ${redo.length}` : ""}${failed.length ? ` · ไม่สำเร็จ ${failed.length}` : ""}`);
       if (error) setApiError(parseApiError(error, "บันทึกได้บางส่วน ตัวเลขที่เหลือยังอยู่ กรุณาตรวจยอดแล้วกดบันทึกอีกครั้ง"));
@@ -188,7 +188,7 @@ export default function CentralCountPage() {
       <Modal isOpen={confirming} onClose={() => setConfirming(false)} title="ตรวจก่อนบันทึก">
         <p className="text-sm text-gray-600">ตรงกับระบบ {ready.length - changed.length} รายการ · สต๊อกจะเปลี่ยน {changed.length} รายการ</p>
         <ul className="mt-3 space-y-2">
-          {changed.map((row) => <li key={row.itemId} className="rounded-xl border border-line p-3 text-sm text-ink"><p className="font-medium">{row.name}</p><p>ระบบ {totalQty(row.lots)} → นับได้ {row.result.entry!.countedQty} ({row.result.diff > 0 ? "+" : ""}{row.result.diff} {row.item.unit})</p></li>)}
+          {changed.map((row) => <li key={row.itemId} className="rounded-xl border border-line p-3 text-sm text-ink"><p className="font-medium">{row.name}</p><p>ระบบ {totalQty(row.lots)} → นับได้ {row.result.entry!.countedQty} ({row.result.diff > 0 ? "+" : ""}{row.result.diff} {row.item.unit})</p>{row.result.entry!.newLots?.map((lot) => <p key={lot.lotNo} className="text-xs text-ink-muted">Lot ใหม่ {lot.lotNo} · หมดอายุ {lot.expDate} · {lot.qty} {row.item.unit}</p>)}</li>)}
         </ul>
         <div className="sticky -bottom-6 mt-4 flex gap-3 bg-white py-3 sm:-bottom-10">
           <button type="button" disabled={saving} onClick={() => setConfirming(false)} className="min-h-11 rounded-[10px] border border-line px-4 text-sm font-medium text-ink">กลับไปแก้</button>

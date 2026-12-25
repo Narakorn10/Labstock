@@ -65,3 +65,18 @@ describe("CentralCountRow", () => {
     expect(html({}, lots, "ยอดเปลี่ยน ให้นับใหม่")).toContain("ยอดเปลี่ยน ให้นับใหม่");
   });
 });
+
+describe("CentralCountRow surplus", () => {
+  it("offers per-lot boxes and a new lot button", () => {
+    const over = html({ text: "12" });
+    expect(over).toContain("ใส่เข้า Lot L1 GLUCOSE");
+    expect(over).toContain("เพิ่ม Lot ใหม่");
+    expect(html({ text: "1" }, [])).toContain("เพิ่ม Lot ใหม่");
+  });
+  it("shows the new lot fields and warns on an expired one", () => {
+    const draft = { ...emptyDraft(), text: "12", newLots: [{ lotNo: "N1", expDate: "2026-01-01", qty: "2" }] };
+    const markup = renderToStaticMarkup(<CentralCountRow itemId="R1" name="GLUCOSE" unit="กล่อง" minThreshold={2} lots={lots} draft={draft} result={evaluateRow("R1", lots, draft, "2026-12-24")} today="2026-12-24" age="" onChange={() => undefined} />);
+    for (const label of ["เลข Lot ใหม่", "วันหมดอายุ Lot ใหม่", "จำนวน Lot ใหม่"]) expect(markup).toContain(label);
+    expect(markup).toContain("หมดอายุแล้ว");
+  });
+});

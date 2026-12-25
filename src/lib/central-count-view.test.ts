@@ -159,3 +159,30 @@ describe("groupRows", () => {
   });
   it("is empty for no rows", () => expect(groupRows([])).toEqual([]));
 });
+
+describe("a surplus split into lots, including new ones", () => {
+  const fresh = (patch: Partial<{ lotNo: string; expDate: string; qty: string }> = {}) => ({ lotNo: "N1", expDate: "2027-12-31", qty: "2", ...patch });
+  it("still puts an untouched surplus on the latest lot", () => expect(run({ text: "12" }).entry).toMatchObject({ changes: [{ inventoryId: 2, delta: 2 }] }));
+  it("splits across existing lots as typed", () => {
+    expect(run({ text: "13", cuts: { "1": "1", "2": "2" } }).entry?.changes).toEqual([{ inventoryId: 1, delta: 1 }, { inventoryId: 2, delta: 2 }]);
+    expect(run({ text: "13", cuts: { "1": "1" } })).toMatchObject({ status: "split", remaining: 2 });
+  });
+  it("sends a new lot, alone or with existing ones", () => {
+    expect(run({ text: "12", newLots: [fresh()] })).toMatchObject({ status: "ready", entry: { changes: [], newLots: [{ lotNo: "N1", expDate: "2027-12-31", qty: 2 }] } });
+    expect(run({ text: "13", cuts: { "1": "1" }, newLots: [fresh()] }).entry).toMatchObject({ changes: [{ inventoryId: 1, delta: 1 }], newLots: [{ qty: 2 }] });
+  });
+  it("lets a reagent without any lot take a new one", () => expect(run({ text: "2", newLots: [fresh()] }, []).status).toBe("ready"));
+  it("waits for a complete, real, unique new lot", () => {
+    for (const bad of [fresh({ lotNo: "  " }), fresh({ expDate: "" }), fresh({ expDate: "2027-02-30" }), fresh({ expDate: "2570-01-01" })]) {
+      expect(run({ text: "12", newLots: [bad] }).status).toBe("lot_info");
+    }
+    expect(run({ text: "12", newLots: [fresh({ qty: "1" }), fresh({ qty: "1", lotNo: "n1" })] }).status).toBe("lot_info");
+  });
+  it("ignores new lots once the count is no longer a surplus", () => expect(run({ text: "10", newLots: [fresh()] }).entry).toMatchObject({ changes: [] }));
+  it("leaves existing boxes blank when a new lot is being added", () => expect(shownCuts(lots, 12, { ...emptyDraft(), newLots: [fresh()] }, today)).toEqual({ "1": "", "2": "" }));
+  it("keeps the typed new lot when the number changes, and drops a broken saved draft", () => {
+    const typed = { ...emptyDraft(), text: "12", newLots: [fresh()], seen: [] };
+    expect(editDraft(typed, { ...typed, text: "13" }, lots).newLots).toEqual([fresh()]);
+    expect(parseDrafts(JSON.stringify({ a: typed, b: { ...typed, newLots: "x" } }))).toEqual({ a: typed });
+  });
+});

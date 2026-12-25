@@ -1,17 +1,19 @@
 // State of one row of the central count page. Pure, so the rules are tested without a browser.
 
 import { bangkokToday } from "@/lib/bangkok-date";
-import { checkChanges, defaultChanges, totalQty, type CentralReason, type LotQty } from "@/lib/central-count";
+import { checkChanges, defaultChanges, totalQty, type CentralReason, type LotQty, type NewLot } from "@/lib/central-count";
 import type { CentralEntry } from "@/lib/central-count-store";
 import { OTHER, parseCountInput, stepCount } from "@/lib/count-entry";
 import type { RefillLot } from "@/lib/refill-allocation";
 
 /** lotId is the lot the user picked; null means the rule picks. */
 /** seen is the stock the number was typed against; the number only counts while the stock is still that. */
-/** cuts: boxes taken from each lot (keyed by inventoryId) once the user has typed them; absent means the rule splits the shortage. */
-export type RowDraft = { text: string; reason: CentralReason | null; lotId: number | null; cuts?: Record<string, string>; seen?: LotQty[] };
-/** split: a shortage typed lot by lot that does not add up yet; remaining > 0 still to take, < 0 taken too much, over = a lot has fewer boxes than typed. */
-export type RowResult = { status: "empty" | "bad" | "changed" | "need_reason" | "no_lot" | "split" | "ready"; diff: number; entry?: CentralEntry; remaining?: number; over?: number[] };
+/** cuts: boxes taken from (shortage) or added to (surplus) each lot, keyed by inventoryId, once the user has typed them; absent means the rule decides. */
+/** newLots: lots found on the shelf that the system does not have; used on a surplus only. */
+export type RowDraft = { text: string; reason: CentralReason | null; lotId: number | null; cuts?: Record<string, string>; newLots?: NewLotDraft[]; seen?: LotQty[] };
+export type NewLotDraft = { lotNo: string; expDate: string; qty: string };
+/** lot_info: a new lot is incomplete or repeated. split: an amount typed lot by lot that does not add up yet; remaining > 0 still to take, < 0 taken too much, over = a lot has fewer boxes than typed. */
+export type RowResult = { status: "empty" | "bad" | "changed" | "need_reason" | "no_lot" | "split" | "lot_info" | "ready"; diff: number; entry?: CentralEntry; remaining?: number; over?: number[] };
 
 export const emptyDraft = (): RowDraft => ({ text: "", reason: null, lotId: null });
 
@@ -29,7 +31,9 @@ export function editDraft(previous: RowDraft, next: RowDraft, lots: RefillLot[])
 /** What each lot would lose on a shortage, as the text boxes show it: the user's own numbers, else the rule's. */
 export function shownCuts(lots: RefillLot[], counted: number, draft: RowDraft, today: string): Record<string, string> {
   if (draft.cuts) return Object.fromEntries(lots.map((lot) => [String(lot.inventoryId), draft.cuts![String(lot.inventoryId)] ?? ""]));
-  const byLot = new Map(defaultChanges(lots, counted, draft.reason, today, draft.lotId).map((change) => [change.inventoryId, -change.delta]));
+  // With a new lot being added, the rule no longer knows how much belongs to the old ones.
+  const ruled = counted > totalQty(lots) && draft.newLots?.length ? [] : defaultChanges(lots, counted, draft.reason, today, draft.lotId);
+  const byLot = new Map(ruled.map((change) => [change.inventoryId, Math.abs(change.delta)]));
   return Object.fromEntries(lots.map((lot) => [String(lot.inventoryId), byLot.has(lot.inventoryId) ? String(byLot.get(lot.inventoryId)) : ""]));
 }
 
@@ -40,22 +44,30 @@ export function evaluateRow(itemId: string, lots: RefillLot[], draft: RowDraft, 
   if (counted === null) return { status: "bad", diff: 0 };
   if (draft.seen && JSON.stringify(draft.seen) !== JSON.stringify(snapshot(lots))) return { status: "changed", diff: 0 };
   const diff = totalQty([{ qty: counted }, { qty: -totalQty(lots) }]);
-  if (diff !== 0 && lots.length === 0) return { status: "no_lot", diff };
+  const added = diff > 0 ? draft.newLots ?? [] : [];
+  if (diff !== 0 && lots.length === 0 && !added.length) return { status: "no_lot", diff };
   if (diff < 0 && !draft.reason) return { status: "need_reason", diff };
   const reason = diff < 0 ? draft.reason : null;
   let changes = defaultChanges(lots, counted, reason, today, draft.lotId);
-  if (diff < 0 && draft.cuts) {
-    const typed = lots.map((lot) => ({ lot, cut: parseCountInput(draft.cuts![String(lot.inventoryId)] ?? "") }));
+  let newLots: NewLot[] = [];
+  if (diff !== 0 && (draft.cuts || added.length)) {
+    const sign = Math.sign(diff);
+    const typed = lots.map((lot) => ({ lot, cut: parseCountInput(draft.cuts?.[String(lot.inventoryId)] ?? "") }));
     if (typed.some(({ cut }) => cut === null)) return { status: "bad", diff };
     const cuts = typed.map(({ lot, cut }) => ({ lot, cut: cut === "" ? 0 : cut as number }));
-    const remaining = totalQty([{ qty: -diff }, { qty: -cuts.reduce((sum, { cut }) => sum + cut, 0) }]);
-    const over = cuts.filter(({ lot, cut }) => cut > lot.qty).map(({ lot }) => lot.inventoryId);
+    newLots = added.map((lot) => ({ lotNo: lot.lotNo.trim(), expDate: lot.expDate, qty: Number(parseCountInput(lot.qty)) }));
+    // Today's lot of the same name is the same row in the database: it belongs in the list above, not in a new one.
+    const listed = new Set(lots.filter((lot) => lot.receivedOn === today).map((lot) => String(lot.lotNo).toLowerCase()));
+    const remaining = totalQty([{ qty: Math.abs(diff) }, { qty: -cuts.reduce((sum, { cut }) => sum + cut, 0) }, { qty: -newLots.reduce((sum, lot) => sum + lot.qty, 0) }]);
+    const over = sign < 0 ? cuts.filter(({ lot, cut }) => cut > lot.qty).map(({ lot }) => lot.inventoryId) : [];
+    const problem = checkChanges([], [], newLots.reduce((sum, lot) => sum + lot.qty, 0), null, newLots);
+    if (newLots.length && (problem === "BAD_LOT" || newLots.some((lot) => listed.has(lot.lotNo.toLowerCase())))) return { status: "lot_info", diff };
     if (remaining !== 0 || over.length) return { status: "split", diff, remaining, over };
-    changes = cuts.filter(({ cut }) => cut > 0).map(({ lot, cut }) => ({ inventoryId: lot.inventoryId, delta: -cut }));
+    changes = cuts.filter(({ cut }) => cut > 0).map(({ lot, cut }) => ({ inventoryId: lot.inventoryId, delta: sign * cut }));
   }
-  if (checkChanges(changes, lots, counted, reason)) return { status: "bad", diff };
+  if (checkChanges(changes, lots, counted, reason, newLots)) return { status: "bad", diff };
   const expectedLots = draft.seen ?? snapshot(lots);
-  return { status: "ready", diff, entry: { itemId, countedQty: counted, reason, changes, expectedLots } };
+  return { status: "ready", diff, entry: { itemId, countedQty: counted, reason, changes, ...(newLots.length ? { newLots } : {}), expectedLots } };
 }
 
 /** − and + always land on a whole number of boxes. */
@@ -67,7 +79,7 @@ export const draftsKey = (username: string, today: string) => `labstock_central_
 export function parseDrafts(raw: string | null): Record<string, RowDraft> {
   try {
     const saved = JSON.parse(raw || "{}") as Record<string, Partial<RowDraft>>;
-    return Object.fromEntries(Object.entries(saved).filter(([, draft]) => typeof draft?.text === "string" && Array.isArray(draft.seen))) as Record<string, RowDraft>;
+    return Object.fromEntries(Object.entries(saved).filter(([, draft]) => typeof draft?.text === "string" && Array.isArray(draft.seen) && (draft.newLots === undefined || (Array.isArray(draft.newLots) && draft.newLots.every((lot) => [lot?.lotNo, lot?.expDate, lot?.qty].every((value) => typeof value === "string")))))) as Record<string, RowDraft>;
   } catch {
     return {};
   }
