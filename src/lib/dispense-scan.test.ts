@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { Lot } from "./dispense-lots";
 import type { ApplyScanResult, DispenseCartRowBase } from "./dispense-scan";
 import {
+  addScanUnit,
   applyDispenseScan,
+  scanSuccessMessage,
   formatDoneLabel,
   summarizeCart,
   todayInBangkok,
@@ -327,5 +329,39 @@ describe("formatDoneLabel", () => {
     expect(formatDoneLabel({ rows: 3, units: 7 })).toBe(
       "เสร็จ (3 รายการ · 7 หน่วย)",
     );
+  });
+});
+
+describe("addScanUnit", () => {
+  it("adds one unit to the row", () => {
+    const cart = [makeRow({ cartId: "c1", qty: 2, maxQty: 5 })];
+    const result = addScanUnit(cart, "c1");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.row.qty).toBe(3);
+    expect(result.cart[0].qty).toBe(3);
+    expect(cart[0].qty).toBe(2);
+  });
+
+  it("refuses to go past the lot stock", () => {
+    const cart = [makeRow({ cartId: "c1", qty: 5, maxQty: 5, lotNo: "L1", unit: UNIT })];
+    const result = addScanUnit(cart, "c1");
+    expect(result).toEqual({ ok: false, text: `${NAME} ล็อต L1 เบิกครบ 5 ${UNIT} ตามสต็อกแล้ว` });
+  });
+
+  it("returns not ok for an unknown row", () => {
+    expect(addScanUnit([makeRow({ cartId: "c1" })], "zz").ok).toBe(false);
+  });
+});
+
+describe("scanSuccessMessage", () => {
+  it("names the reagent, lot and running total", () => {
+    expect(scanSuccessMessage({ name: NAME, lotNo: "L1", qty: 3, unit: UNIT })).toBe(
+      `✓ ${NAME} ล็อต L1 — รวม 3 ${UNIT}`,
+    );
+  });
+
+  it("shows a dash when the lot is empty", () => {
+    expect(scanSuccessMessage({ name: NAME, lotNo: "", qty: 1, unit: UNIT })).toBe(`✓ ${NAME} ล็อต - — รวม 1 ${UNIT}`);
   });
 });

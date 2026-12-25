@@ -1,6 +1,6 @@
 'use client';
 
-import { Info, Minus } from 'lucide-react';
+import { Info, Minus, Plus } from 'lucide-react';
 import { formatThaiDate } from '@/lib/thai-date';
 
 interface ScanQueueRow {
@@ -10,6 +10,8 @@ interface ScanQueueRow {
   expDate: string;
   unit: string;
   qty: number;
+  /** Stock of this lot; +1 is disabled once qty reaches it. */
+  maxQty?: number;
 }
 
 interface ScanQueueListProps {
@@ -17,10 +19,12 @@ interface ScanQueueListProps {
   highlightCartId: string | null;
   highlightWarnings: string[];
   onDecrement: (cartId: string) => void;
+  /** Adds one more of the same lot without scanning again (same-lot bottles share one barcode). */
+  onIncrement: (cartId: string) => void;
 }
 
-/** Everything scanned so far; the row just scanned is highlighted, each row can drop one unit. */
-export default function ScanQueueList({ rows, highlightCartId, highlightWarnings, onDecrement }: ScanQueueListProps) {
+/** Everything scanned so far; the row just scanned is highlighted, each row can drop or add one unit. */
+export default function ScanQueueList({ rows, highlightCartId, highlightWarnings, onDecrement, onIncrement }: ScanQueueListProps) {
   if (rows.length === 0) {
     return <p className="py-6 text-center text-sm text-white/40">ยังไม่ได้สแกนรายการ</p>;
   }
@@ -62,6 +66,15 @@ export default function ScanQueueList({ rows, highlightCartId, highlightWarnings
               className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border border-white/20 text-white"
             >
               <Minus size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onIncrement(row.cartId)}
+              disabled={row.maxQty !== undefined && row.qty >= row.maxQty}
+              aria-label={`เพิ่มจำนวน ${row.name} 1 หน่วย`}
+              className="flex min-h-11 min-w-14 shrink-0 items-center justify-center gap-0.5 rounded-full bg-[oklch(0.7_0.17_150)] px-3 font-semibold text-[#08130d] disabled:opacity-30"
+            >
+              <Plus size={16} />1
             </button>
           </li>
         );

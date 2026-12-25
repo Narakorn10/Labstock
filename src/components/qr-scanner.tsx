@@ -32,6 +32,8 @@ type CameraDevice = Awaited<ReturnType<typeof Html5Qrcode.getCameras>>[number];
 type FlashState = { status: ScanSound; message?: string };
 
 const scannerId = 'qr-reader';
+/** Shown once when the same barcode is still being read after a counted scan (same-lot bottles share one code). */
+export const DUPLICATE_SCAN_HINT = 'รหัสเดิม ยังไม่นับเพิ่ม — ยกขวดออกจากกล้องสักครู่แล้วสแกนขวดถัดไป หรือกด +1 ในรายการ';
 const savedCameraKey = 'labstock.preferredCameraId';
 
 function getPreferredCamera(cameras: CameraDevice[]) {
@@ -112,6 +114,8 @@ export default function QRScanner({
   const [selectedCameraId, setSelectedCameraId] = useState('');
   const [cameraLookupDone, setCameraLookupDone] = useState(false);
   const [flash, setFlash] = useState<FlashState | null>(null);
+  // Continuous mode: the last outcome's text stays on screen until the next outcome replaces it.
+  const [notice, setNotice] = useState<FlashState | null>(null);
   const [restartKey, setRestartKey] = useState(0);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
@@ -154,6 +158,7 @@ export default function QRScanner({
 
     clearFlashTimer();
     setFlash({ status, message });
+    setNotice(message ? { status, message } : null);
     playScanSound(status);
 
     if (navigator.vibrate) {
@@ -199,7 +204,12 @@ export default function QRScanner({
     if (closedRef.current) return;
 
     if (continuousRef.current) {
-      if (!dedupe.accept(decodedText, Date.now())) return;
+      const check = dedupe.check(decodedText, Date.now());
+      if (check === 'duplicate-hint') {
+        showFlash({ status: 'warn', message: DUPLICATE_SCAN_HINT });
+        return;
+      }
+      if (check !== 'accept') return;
 
       restartIdleTimer();
 
@@ -411,7 +421,13 @@ export default function QRScanner({
           <div className={`relative w-full max-w-md shrink-0 overflow-hidden rounded-[22px] bg-[#161b22] transition-colors ${continuous ? 'h-[40dvh] min-h-[220px]' : 'aspect-square'} ${mobileRingClass}`}>
             <div id={scannerId} className="h-full w-full" />
 
-            {activeStatus === 'ok' && (
+            {continuous && activeStatus === 'ok' && (
+              <div className="pointer-events-none absolute right-3 top-3 rounded-full bg-[oklch(0.7_0.17_150)] p-1.5 text-[#08130d]">
+                <CheckCircle size={28} />
+              </div>
+            )}
+
+            {activeStatus === 'ok' && !continuous && (
               <div className="absolute inset-0 flex items-center justify-center bg-[oklch(0.7_0.17_150)]/25 backdrop-blur-sm">
                 <CheckCircle className="text-[oklch(0.7_0.17_150)]" size={72} />
               </div>
@@ -442,19 +458,19 @@ export default function QRScanner({
 
           {continuous && (
             <div
-              aria-live={flash?.status === 'error' ? 'assertive' : 'polite'}
-              role={flash?.status === 'error' ? 'alert' : 'status'}
-              className={`w-full max-w-md text-sm font-medium empty:-mt-3 ${
-                flash?.message ? 'rounded-xl bg-white/[0.06] px-3 py-2 ' : ''
+              aria-live={notice?.status === 'error' ? 'assertive' : 'polite'}
+              role={notice?.status === 'error' ? 'alert' : 'status'}
+              className={`w-full max-w-md text-base font-semibold empty:-mt-3 ${
+                notice?.message ? 'rounded-xl bg-white/[0.06] px-3 py-2 ' : ''
               }${
-                flash?.status === 'error'
+                notice?.status === 'error'
                   ? 'text-red-400'
-                  : flash?.status === 'warn'
+                  : notice?.status === 'warn'
                     ? 'text-amber-300'
                     : 'text-[oklch(0.78_0.15_150)]'
               }`}
             >
-              {flash?.message ?? ''}
+              {notice?.message ?? ''}
             </div>
           )}
 
@@ -531,7 +547,7 @@ export default function QRScanner({
       <div className={`w-full max-w-lg shrink-0 ${continuous ? 'h-[40dvh] min-h-[220px]' : 'aspect-square'} bg-gray-900 rounded-3xl overflow-hidden relative shadow-2xl border-2 transition-all duration-300 ${defaultBorderClass}`}>
         <div id={scannerId} className="w-full h-full" />
 
-        {activeStatus === 'ok' && (
+        {activeStatus === 'ok' && !continuous && (
           <div className="absolute inset-0 flex items-center justify-center bg-green-500/20 backdrop-blur-sm animate-in fade-in duration-200">
             <CheckCircle className="text-green-500" size={80} />
           </div>
@@ -567,19 +583,19 @@ export default function QRScanner({
 
       {continuous && (
         <div
-          aria-live={flash?.status === 'error' ? 'assertive' : 'polite'}
-          role={flash?.status === 'error' ? 'alert' : 'status'}
+          aria-live={notice?.status === 'error' ? 'assertive' : 'polite'}
+          role={notice?.status === 'error' ? 'alert' : 'status'}
           className={`mt-3 w-full max-w-lg text-sm font-medium ${
-            flash?.message ? 'rounded-xl bg-white/[0.06] px-3 py-2 ' : ''
+            notice?.message ? 'rounded-xl bg-white/[0.06] px-3 py-2 ' : ''
           }${
-            flash?.status === 'error'
+            notice?.status === 'error'
               ? 'text-red-400'
-              : flash?.status === 'warn'
+              : notice?.status === 'warn'
                 ? 'text-amber-300'
                 : 'text-green-400'
           }`}
         >
-          {flash?.message ?? ''}
+          {notice?.message ?? ''}
         </div>
       )}
 
