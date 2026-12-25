@@ -169,7 +169,7 @@ export function PoAddItemsDialog({ poId, vendor, existingItemIds, getAuthHeaders
                       />
                     </div>
                     <div>
-                      <label htmlFor={`po-add-reason-${line.item_id}`} className="block text-xs font-medium text-slate-600">เหตุผลที่เพิ่ม (บังคับ)</label>
+                      <label htmlFor={`po-add-reason-${line.item_id}`} className="block text-xs font-medium text-slate-600">เหตุผลที่เพิ่ม (ไม่บังคับ)</label>
                       <input
                         id={`po-add-reason-${line.item_id}`}
                         value={line.reason}

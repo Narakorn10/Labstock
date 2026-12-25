@@ -3,7 +3,6 @@ vi.mock("./db", () => ({ default: vi.fn() }));
 import { calculateSuggestion } from "./purchase-order-suggestions";
 import {
   buildAuditedPurchaseOrderItem,
-  PurchaseOrderCreationError,
 } from "./purchase-order-creation";
 
 function suggestion(overrides: Record<string, unknown> = {}) {
@@ -49,15 +48,17 @@ describe("server-authoritative purchase-order item audit", () => {
     expect(result.calculation_snapshot.calculated_at).toBe("2026-08-10T10:00:00.000Z");
   });
 
-  it("requires a reason when a Lab user overrides the recomputed quantities", () => {
+  it("accepts a Lab user's own quantity without a reason and records it as manual", () => {
     const current = suggestion();
-    expect(() => buildAuditedPurchaseOrderItem({
+    const result = buildAuditedPurchaseOrderItem({
       item_id: current.item_id,
       item_name: current.name,
       quantity: current.policy_order_qty + 1,
       unit: current.unit,
       selected_basis: "MANUAL",
-    }, current, "LAB")).toThrow(PurchaseOrderCreationError);
+    }, current, "LAB");
+    expect(result.selected_basis).toBe("MANUAL");
+    expect(result.override_reason).toBeNull();
   });
 
   it("allows an unchanged policy quantity for a pending PO without ETA", () => {
