@@ -373,10 +373,11 @@ export const PROD_SEED_SQL = `
     ('LAB-000001', 'Reagent 1', 'box', 'Vendor A', 'Chemistry', 'Routine', 'AU5800'),
     ('LAB-000002', 'Reagent 2', 'box', 'Vendor B', 'Immuno', NULL, NULL),
     ('X-LEGACY', 'Reagent 3', 'kit', 'Vendor A', NULL, NULL, NULL);
+  -- Expiry dates count from today, so these lots never drift into the expiry-warning window.
   INSERT INTO inventory (item_id, lot_no, exp_date, quantity, received_on) VALUES
-    ('LAB-000001', 'L1', '2027-01-01', 5, '2026-09-01'),
-    ('LAB-000001', 'L2', '2027-02-01', 3, '2026-09-02'),
-    ('LAB-000002', 'L9', '2027-03-01', 7, '2026-09-03');
+    ('LAB-000001', 'L1', CURRENT_DATE + 365, 5, '2026-09-01'),
+    ('LAB-000001', 'L2', CURRENT_DATE + 396, 3, '2026-09-02'),
+    ('LAB-000002', 'L9', CURRENT_DATE + 424, 7, '2026-09-03');
   INSERT INTO logs (item_id, name, lot_no, action, quantity, username) VALUES
     ('LAB-000001', 'Reagent 1', 'L1', 'RECEIVE', 5, 'user1'),
     ('LAB-000002', 'Reagent 2', 'L9', 'RECEIVE', 7, 'user1');
