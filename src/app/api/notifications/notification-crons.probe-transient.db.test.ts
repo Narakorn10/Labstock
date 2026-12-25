@@ -110,6 +110,8 @@ beforeAll(async () => {
       ('staffP', 'x', 'Staff', 'User', ''), ('vendP', 'x', 'Vendor P', 'Vendor', 'Vendor P');
     INSERT INTO notification_settings (username, line_user_id) VALUES ('staffP', 'U-staffP'), ('vendP', 'U-vendP');
     UPDATE master_data SET min_threshold = -1;
+    -- The shared seed has lots with fixed dates; they drift into the 30-day expiry window and get counted here.
+    DELETE FROM inventory;
     INSERT INTO master_data (item_id, name, unit, vendor, min_threshold) VALUES ('P-1', 'Pre 1', 'box', 'Vendor P', 5), ('P-2', 'Pre 2', 'box', 'Vendor P', 5);
     INSERT INTO inventory (item_id, lot_no, exp_date, quantity) VALUES ('P-1', 'LP-1', CURRENT_DATE + 10, 3), ('P-2', 'LP-2', CURRENT_DATE + 10, 3);
   `);
