@@ -97,7 +97,7 @@ export async function GET(request: Request) {
         WHERE m.item_id NOT IN (
           SELECT DISTINCT l.item_id FROM logs l
           WHERE l.action = 'เบิกไปหน้างาน'
-            AND l.timestamp >= CURRENT_DATE - INTERVAL '30 days'${andDept(scope, "l")}
+            AND l.timestamp >= CURRENT_DATE - INTERVAL '30 days' AND l.timestamp <= NOW()${andDept(scope, "l")}
         )${andDept(scope, "m")}
         GROUP BY m.item_id, m.name
         HAVING SUM(i.quantity) > 0
