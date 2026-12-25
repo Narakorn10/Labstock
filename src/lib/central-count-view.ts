@@ -70,6 +70,15 @@ export function evaluateRow(itemId: string, lots: RefillLot[], draft: RowDraft, 
   return { status: "ready", diff, entry: { itemId, countedQty: counted, reason, changes, ...(newLots.length ? { newLots } : {}), expectedLots } };
 }
 
+/** One line per lot a ready row will change, so what is confirmed is what is saved. */
+export function lotSummary(lots: RefillLot[], entry: CentralEntry, withExpiry = false): string[] {
+  const names = new Map(lots.map((lot) => [lot.inventoryId, lot.lotNo]));
+  return [
+    ...entry.changes.map((change) => `Lot ${names.get(change.inventoryId)} (${Math.abs(change.delta)})`),
+    ...(entry.newLots ?? []).map((lot) => `Lot ใหม่ ${lot.lotNo}${withExpiry ? ` · หมดอายุ ${lot.expDate}` : ""} (${lot.qty})`),
+  ];
+}
+
 /** − and + always land on a whole number of boxes. */
 export const stepBoxes = (value: number, delta: 1 | -1) => stepCount(delta > 0 ? Math.floor(value) : Math.ceil(value), delta);
 

@@ -80,3 +80,10 @@ describe("CentralCountRow surplus", () => {
     expect(markup).toContain("หมดอายุแล้ว");
   });
 });
+
+describe("CentralCountRow summary line", () => {
+  it("includes new lots next to existing ones", () => {
+    expect(html({ text: "15", cuts: { "2": "2" }, newLots: [{ lotNo: "N1", expDate: "2027-12-31", qty: "3" }] })).toContain("เพิ่มเข้า Lot L2 (2), Lot ใหม่ N1 (3)");
+    expect(html({ text: "12", newLots: [{ lotNo: "N1", expDate: "2027-12-31", qty: "2" }] })).toContain("เพิ่มเข้า Lot ใหม่ N1 (2)");
+  });
+});

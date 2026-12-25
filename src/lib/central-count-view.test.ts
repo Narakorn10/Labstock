@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, groupRows, oldestFirst, parseDrafts, saveInChunks, shownCuts, stepBoxes } from "./central-count-view";
+import { countedAgo, draftsKey, editDraft, emptyDraft, evaluateRow, groupRows, lotSummary, oldestFirst, parseDrafts, saveInChunks, shownCuts, stepBoxes } from "./central-count-view";
 import type { RefillLot } from "./refill-allocation";
 
 const today = "2026-12-24";
@@ -184,5 +184,14 @@ describe("a surplus split into lots, including new ones", () => {
     const typed = { ...emptyDraft(), text: "12", newLots: [fresh()], seen: [] };
     expect(editDraft(typed, { ...typed, text: "13" }, lots).newLots).toEqual([fresh()]);
     expect(parseDrafts(JSON.stringify({ a: typed, b: { ...typed, newLots: "x" } }))).toEqual({ a: typed });
+  });
+});
+
+describe("lotSummary", () => {
+  it("names every lot that changes, existing and new", () => {
+    const entry = run({ text: "15", cuts: { "2": "2" }, newLots: [{ lotNo: "N1", expDate: "2027-12-31", qty: "3" }] }).entry!;
+    expect(lotSummary(lots, entry)).toEqual(["Lot L2 (2)", "Lot ใหม่ N1 (3)"]);
+    expect(lotSummary(lots, entry, true)[1]).toBe("Lot ใหม่ N1 · หมดอายุ 2027-12-31 (3)");
+    expect(lotSummary(lots, run({ text: "8", reason: "COUNT_ERROR" }).entry!)).toEqual(["Lot L1 (2)"]);
   });
 });

@@ -2,7 +2,7 @@
 
 import { Check, Minus, Plus, Trash2 } from "lucide-react";
 import { CENTRAL_REASONS, totalQty, type CentralReason } from "@/lib/central-count";
-import { shownCuts, stepBoxes, type NewLotDraft, type RowDraft, type RowResult } from "@/lib/central-count-view";
+import { lotSummary, shownCuts, stepBoxes, type NewLotDraft, type RowDraft, type RowResult } from "@/lib/central-count-view";
 import { parseCountInput } from "@/lib/count-entry";
 import { sortFefo, type RefillLot } from "@/lib/refill-allocation";
 
@@ -30,8 +30,7 @@ export default function CentralCountRow({ itemId, name, unit, minThreshold, lots
   const text = stale ? "" : draft.text;
   const counted = text === String(system) ? system : parseCountInput(text);
   const step = (delta: 1 | -1) => onChange({ ...draft, text: String(stepBoxes(typeof counted === "number" ? counted : system, delta)) });
-  const byId = new Map(lots.map((lot) => [lot.inventoryId, lot]));
-  const changes = result.entry?.changes ?? [];
+  const summary = result.entry ? lotSummary(lots, result.entry) : [];
   const surplus = result.diff > 0 && typeof counted === "number";
   const splitting = surplus || (result.diff < 0 && lots.length > 1 && Boolean(draft.reason) && typeof counted === "number");
   const newLots = surplus ? draft.newLots ?? [] : [];
@@ -112,11 +111,11 @@ export default function CentralCountRow({ itemId, name, unit, minThreshold, lots
           {result.status === "split" && <p role="alert" className="mt-2 text-xs font-medium text-crit">{result.over?.length ? "ใส่เกินจำนวนที่ Lot นั้นมี" : (result.remaining ?? 0) > 0 ? `ยังต้อง${surplus ? "ใส่" : "หัก"}อีก ${result.remaining} ${unit}` : `${surplus ? "ใส่" : "หัก"}เกินไป ${-(result.remaining ?? 0)} ${unit}`}</p>}
         </fieldset>
       )}
-      {changes.length > 0 && (
+      {summary.length > 0 && (
         <div className="mt-3">
           <p className="text-xs text-ink-muted">
             {result.diff > 0 ? `เกิน ${result.diff} ${unit} เพิ่มเข้า` : "หักจาก"}{" "}
-            {changes.map((change) => `Lot ${byId.get(change.inventoryId)?.lotNo} (${Math.abs(change.delta)})`).join(", ")}
+            {summary.join(", ")}
           </p>
         </div>
       )}
