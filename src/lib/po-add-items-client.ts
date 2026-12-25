@@ -2,16 +2,16 @@
 
 export type NewLine = { item_id: string; item_name: string; unit: string; quantity: string; reason: string };
 
-/** A line is complete with a whole quantity of at least 1 and a documented reason. */
+/** A line is complete with a whole quantity of at least 1; the reason is optional. */
 export function isLineComplete(line: NewLine): boolean {
-  return /^[1-9]\d{0,8}$/.test(line.quantity.trim()) && line.reason.trim().length > 0;
+  return /^[1-9]\d{0,8}$/.test(line.quantity.trim());
 }
 
 export function canSubmitLines(lines: NewLine[]): boolean {
   return lines.length > 0 && lines.every(isLineComplete) && new Set(lines.map((line) => line.item_id)).size === lines.length;
 }
 
-/** The PATCH body. Every line is a manual quantity with its reason; the server takes name and unit from its own data. */
+/** The PATCH body. Every line is a manual quantity with its optional reason; the server takes name and unit from its own data. */
 export function buildAddItemsBody(lines: NewLine[]) {
   return {
     action: "ADD_ITEMS_TO_MANAGER_REVIEW" as const,
