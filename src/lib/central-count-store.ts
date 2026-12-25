@@ -2,14 +2,14 @@
 // are still the ones the user saw, otherwise nothing is written and the item has to be counted again.
 
 import type { AuthenticatedUser } from "@/lib/auth-utils";
-import { CENTRAL_REASONS, checkChanges, totalQty, type CentralReason, type LotChange, type LotQty } from "@/lib/central-count";
+import { CENTRAL_REASONS, checkChanges, totalQty, type CentralReason, type LotChange, type LotQty, type NewLot } from "@/lib/central-count";
 import sql from "@/lib/db";
 import type { RefillLot } from "@/lib/refill-allocation";
 import { andDept, andDeptWrite, deptInsert, writeDepartmentId, type DepartmentScope } from "@/lib/scoped-db";
 import { buildAdjustmentAction } from "@/lib/stock-adjustment-log";
 
-export type CentralEntry = { itemId: string; countedQty: number; reason: CentralReason | null; changes: LotChange[]; expectedLots: LotQty[] };
-export type SaveResult = { itemId: string; status: "MATCHED" | "ADJUSTED" | "CHANGED" | "INVALID" | "ERROR"; lots?: RefillLot[] };
+export type CentralEntry = { itemId: string; countedQty: number; reason: CentralReason | null; changes: LotChange[]; newLots?: NewLot[]; expectedLots: LotQty[] };
+export type SaveResult = { itemId: string; status: "MATCHED" | "ADJUSTED" | "CHANGED" | "INVALID" | "ERROR"; lots?: RefillLot[]; message?: string };
 export type CentralCountState = { ready: boolean; lots: Record<string, RefillLot[]>; lastCounted: Record<string, string> };
 
 type LotRecord = { item_id: string; id: number; lot_no: string; exp_date: string | null; received_on: string | null; quantity: string };
@@ -70,10 +70,21 @@ async function saveOne(user: AuthenticatedUser, entry: CentralEntry, scope: Depa
 
   const lots = await readLots();
   if (lotKey(lots) !== lotKey(entry.expectedLots)) return { itemId, status: "CHANGED", lots };
-  if (checkChanges(entry.changes, lots, entry.countedQty, entry.reason)) return invalid;
+  const requested = entry.newLots ?? [];
+  if (!Array.isArray(requested) || checkChanges(entry.changes, lots, entry.countedQty, entry.reason, requested)) return invalid;
+  const newLots = requested.map((lot) => ({ lotNo: lot.lotNo.trim(), expDate: lot.expDate, qty: lot.qty }));
+  if (newLots.length) {
+    // Across departments on purpose: (item, lot, received day) is unique in the whole table.
+    const taken = await sql`
+      SELECT 1 FROM inventory
+      WHERE LOWER(item_id) = LOWER(${item.item_id}) AND received_on = CURRENT_DATE
+        AND LOWER(lot_no) IN (SELECT LOWER(value) FROM jsonb_array_elements_text(${JSON.stringify(newLots.map((lot) => lot.lotNo))}::jsonb))
+    ` as unknown[];
+    if (taken.length) return { ...invalid, message: "Lot นี้มีอยู่แล้ว ให้ใส่ในรายการ Lot ด้านบน หรือบันทึกที่หน้ารับเข้า" };
+  }
 
   const systemQty = totalQty(lots);
-  const adjusted = entry.changes.length > 0;
+  const adjusted = entry.changes.length > 0 || newLots.length > 0;
   const reason = entry.countedQty < systemQty && Object.hasOwn(CENTRAL_REASONS, entry.reason ?? "") ? entry.reason : null;
   const byId = new Map(lots.map((lot) => [lot.inventoryId, lot]));
   // The same text as a manual adjustment, so the history pages read it the same way.
@@ -86,6 +97,12 @@ async function saveOne(user: AuthenticatedUser, entry: CentralEntry, scope: Depa
     });
     return { inventoryId: change.inventoryId, delta: change.delta, action };
   });
+  // Not the receiving text: usage reports count that one as stock received.
+  const added = newLots.map((lot) => ({
+    ...lot,
+    action: buildAdjustmentAction({ oldQty: 0, newQty: lot.qty, oldLot: lot.lotNo, newLot: lot.lotNo, oldExp: lot.expDate, newExp: lot.expDate, reason: "นับคลังกลาง: พบเกิน (Lot ใหม่)" }),
+  }));
+  const lotChanges = [...entry.changes, ...newLots.map((lot) => ({ newLot: lot.lotNo, expDate: lot.expDate, delta: lot.qty }))];
   const expected = JSON.stringify([...entry.expectedLots].map((lot) => ({ inventoryId: Number(lot.inventoryId), qty: Number(lot.qty) })).sort((a, b) => a.inventoryId - b.inventoryId));
   const countedBy = `${user.name} (${user.role})`;
   const insert = deptInsert(scope);
@@ -102,7 +119,7 @@ async function saveOne(user: AuthenticatedUser, entry: CentralEntry, scope: Depa
       ), claimed AS (
         INSERT INTO central_counts (item_id, system_qty, counted_qty, reason, lot_changes, counted_by${insert.column})
         SELECT ${item.item_id}, ${systemQty}::numeric, ${entry.countedQty}::numeric, ${reason}::text,
-          ${JSON.stringify(entry.changes)}::jsonb, ${countedBy}${insert.value}
+          ${JSON.stringify(lotChanges)}::jsonb, ${countedBy}${insert.value}
         FROM current_lots WHERE current_lots.lots = ${expected}::jsonb
         RETURNING id
       ), updated AS (
@@ -110,9 +127,20 @@ async function saveOne(user: AuthenticatedUser, entry: CentralEntry, scope: Depa
         FROM claimed, jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS c("inventoryId" int, delta numeric, action text)
         WHERE i.id = c."inventoryId" AND LOWER(i.item_id) = LOWER(${item.item_id})${andDeptWrite(scope, "i")}
         RETURNING i.item_id, i.lot_no, i.quantity, c.action
+      ), added AS (
+        -- A plain insert: an existing row (of any department) makes the whole save fail instead of being changed.
+        INSERT INTO inventory (item_id, lot_no, exp_date, quantity, received_on${insert.column})
+        SELECT ${item.item_id}, n."lotNo", n."expDate", n.qty, CURRENT_DATE${insert.value}
+        FROM claimed, jsonb_to_recordset(${JSON.stringify(added)}::jsonb) AS n("lotNo" text, "expDate" date, qty numeric)
+        RETURNING item_id, lot_no, quantity
       ), logged AS (
         INSERT INTO logs (item_id, name, lot_no, action, quantity, username${insert.column})
-        SELECT item_id, ${item.name}, lot_no, action, quantity, ${countedBy}${insert.value} FROM updated
+        SELECT item_id, ${item.name}, lot_no, action, quantity, ${countedBy}${insert.value} FROM (
+          SELECT item_id, lot_no, action, quantity FROM updated
+          UNION ALL
+          SELECT a.item_id, a.lot_no, n.action, a.quantity FROM added a
+          JOIN jsonb_to_recordset(${JSON.stringify(added)}::jsonb) AS n("lotNo" text, action text) ON n."lotNo" = a.lot_no
+        ) AS written
         RETURNING 1
       )
       SELECT id FROM claimed

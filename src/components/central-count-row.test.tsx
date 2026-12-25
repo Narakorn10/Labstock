@@ -40,6 +40,16 @@ describe("CentralCountRow", () => {
     expect(html({ text: "8", reason: "COUNT_ERROR" })).toContain("หักจาก Lot L1 (2)");
     expect(html({ text: "10" })).not.toContain("หยิบไปไม่ได้บันทึก");
   });
+  it("lets each lot's amount be typed on a shortage, and says what is missing", () => {
+    const split = html({ text: "7", reason: "COUNT_ERROR", cuts: { "1": "1", "2": "1" } });
+    expect(split).toContain("หักจากแต่ละ Lot");
+    expect(split).toContain("หักจาก Lot L1 GLUCOSE");
+    expect(split).toContain("ยังต้องหักอีก 1 กล่อง");
+    expect(html({ text: "5", reason: "COUNT_ERROR", cuts: { "1": "5", "2": "0" } })).toContain("ใส่เกินจำนวนที่ Lot นั้นมี");
+    expect(html({ text: "7", reason: "COUNT_ERROR", cuts: { "1": "1", "2": "2" } })).not.toContain("role=\"alert\"");
+    expect(html({ text: "7" })).not.toContain("หักจากแต่ละ Lot");
+    expect(html({ text: "12" })).not.toContain("หักจากแต่ละ Lot");
+  });
   it("offers a lot but no reason on a surplus", () => {
     expect(html({ text: "12" })).toContain("เพิ่มเข้า");
     expect(html({ text: "12" })).not.toContain("หมดอายุ/เสีย");
@@ -53,5 +63,27 @@ describe("CentralCountRow", () => {
     expect(html({ text: "2.5" })).toContain("ใส่ได้เฉพาะจำนวนเต็ม");
     expect(html({ text: "1" }, [])).toContain("รับเข้า");
     expect(html({}, lots, "ยอดเปลี่ยน ให้นับใหม่")).toContain("ยอดเปลี่ยน ให้นับใหม่");
+  });
+});
+
+describe("CentralCountRow surplus", () => {
+  it("offers per-lot boxes and a new lot button", () => {
+    const over = html({ text: "12" });
+    expect(over).toContain("ใส่เข้า Lot L1 GLUCOSE");
+    expect(over).toContain("เพิ่ม Lot ใหม่");
+    expect(html({ text: "1" }, [])).toContain("เพิ่ม Lot ใหม่");
+  });
+  it("shows the new lot fields and warns on an expired one", () => {
+    const draft = { ...emptyDraft(), text: "12", newLots: [{ lotNo: "N1", expDate: "2026-01-01", qty: "2" }] };
+    const markup = renderToStaticMarkup(<CentralCountRow itemId="R1" name="GLUCOSE" unit="กล่อง" minThreshold={2} lots={lots} draft={draft} result={evaluateRow("R1", lots, draft, "2026-12-24")} today="2026-12-24" age="" onChange={() => undefined} />);
+    for (const label of ["เลข Lot ใหม่", "วันหมดอายุ Lot ใหม่", "จำนวน Lot ใหม่"]) expect(markup).toContain(label);
+    expect(markup).toContain("หมดอายุแล้ว");
+  });
+});
+
+describe("CentralCountRow summary line", () => {
+  it("includes new lots next to existing ones", () => {
+    expect(html({ text: "15", cuts: { "2": "2" }, newLots: [{ lotNo: "N1", expDate: "2027-12-31", qty: "3" }] })).toContain("เพิ่มเข้า Lot L2 (2), Lot ใหม่ N1 (3)");
+    expect(html({ text: "12", newLots: [{ lotNo: "N1", expDate: "2027-12-31", qty: "2" }] })).toContain("เพิ่มเข้า Lot ใหม่ N1 (2)");
   });
 });
