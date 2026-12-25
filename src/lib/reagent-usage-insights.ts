@@ -107,7 +107,7 @@ export async function getReagentUsageInsights(scope: DepartmentScope) {
         SELECT item_id, SUM(quantity) AS dispensed
         FROM logs
         WHERE action = 'เบิกไปหน้างาน'
-          AND timestamp >= CURRENT_DATE - INTERVAL '90 days'${andDept(scope)}
+          AND timestamp >= CURRENT_DATE - INTERVAL '90 days' AND timestamp <= NOW()${andDept(scope)}
         GROUP BY item_id
       ), inventory_summary AS (
         SELECT item_id, SUM(quantity) AS quantity
