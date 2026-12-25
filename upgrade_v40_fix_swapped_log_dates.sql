@@ -42,10 +42,14 @@ BEGIN
 
   IF affected <> 490
     OR EXISTS (
+      SELECT 1 FROM logs WHERE id <= 490
+        AND ("timestamp" AT TIME ZONE 'Asia/Bangkok')::date NOT BETWEEN '2026-05-06' AND '2026-05-29'
+    )
+    OR EXISTS (
       SELECT 1 FROM (SELECT "timestamp" AS t, lag("timestamp") OVER (ORDER BY id) AS previous FROM logs WHERE id <= 491) o
       WHERE o.t < o.previous
     )
   THEN
-    RAISE EXCEPTION 'v40: repaired dates are not in id order, nothing changed';
+    RAISE EXCEPTION 'v40: repaired dates are outside 6-29 May 2026 or not in id order, nothing changed';
   END IF;
 END $$;

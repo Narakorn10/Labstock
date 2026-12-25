@@ -66,6 +66,14 @@ describe("upgrade_v40_fix_swapped_log_dates", () => {
     expect(await backup()).toBeNull();
   });
 
+  it("changes nothing when a repaired date would fall outside 6-29 May 2026", async () => {
+    await db.exec(`UPDATE logs SET "timestamp" = '2026-01-05 07:00+07' WHERE id = 1`); // would become 1 May, still in id order
+    const before = await all();
+    await expect(applyMigrationFile(db, MIGRATION)).rejects.toThrow(/outside 6-29 May 2026/);
+    expect(await all()).toEqual(before);
+    expect(await backup()).toBeNull();
+  });
+
   it("rolls back to the exact old values, and does nothing when never applied", async () => {
     const before = await all();
     await applyMigrationFile(db, ROLLBACK);
