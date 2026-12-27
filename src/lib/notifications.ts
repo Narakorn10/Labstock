@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import { messagingApi } from '@line/bot-sdk';
 import { PurchaseOrder, LowStockItem, ExpiringSoonItem, WeeklyStockSummaryItem, WeeklyStockAlertPayload } from './line-flex-templates';
 import { ReagentUsageInsight } from './reagent-usage-insights';
-import { itemsForVendor, splitRecipientsByVendor } from './vendor-notification-scope';
+import { itemsForVendor, lineIdsPerVendor, splitRecipientsByVendor } from './vendor-notification-scope';
 
 // For Email (Nodemailer)
 const transporter = nodemailer.createTransport({
@@ -139,9 +139,10 @@ export async function notifyUsersVendorScoped<T extends { vendor?: string }>(
   const payload = (list: T[]) => list as unknown as LowStockItem[] & ExpiringSoonItem[];
 
   if (staff.length) await notifyUsers(event, payload(items), normalizeNotificationSettings(staff));
+  const lineIdsOf = lineIdsPerVendor();
   for (const { vendor, row } of vendors) {
     const own = itemsForVendor(items, vendor);
-    if (own.length) await notifyUsers(event, payload(own), normalizeNotificationSettings([row]));
+    if (own.length) await notifyUsers(event, payload(own), normalizeNotificationSettings([row]), lineIdsOf(vendor));
   }
 }
 
@@ -157,7 +158,17 @@ function isWeeklyStockAlertPayload(data: NotifyPayload): data is WeeklyStockAler
   return !Array.isArray(data) && "lowStockItems" in data && "expiringSoonItems" in data;
 }
 
-export async function notifyUsers(event: NotifyEvent, data: NotifyPayload, settings: NotificationSetting[]) {
+/**
+ * Accounts may share one LINE ID (e.g. a person with two logins): it gets this message once. `notifiedLineIds` holds the
+ * LINE IDs already served and is added to; pass one set to several calls only when they send the same message.
+ * Email is still sent per account.
+ */
+export async function notifyUsers(
+  event: NotifyEvent,
+  data: NotifyPayload,
+  settings: NotificationSetting[],
+  notifiedLineIds: Set<string> = new Set()
+) {
   console.log(`[Notification] Dispatching event: ${event} to ${settings.length} users`);
   
   for (const setting of settings) {
@@ -180,7 +191,8 @@ export async function notifyUsers(event: NotifyEvent, data: NotifyPayload, setti
     if (!shouldNotify) continue;
 
     // Send LINE Push
-    if (setting.line_user_id) {
+    if (setting.line_user_id && !notifiedLineIds.has(setting.line_user_id)) {
+      notifiedLineIds.add(setting.line_user_id);
       try {
         const { pushPONotification, pushLowStockAlert, pushExpiringSoonAlert, pushWeeklyStockSummary, pushWeeklyStockAlerts, sendLinePush } = await import('./line-bot');
         const { generatePOStatusTemplate } = await import('./line-flex-templates');

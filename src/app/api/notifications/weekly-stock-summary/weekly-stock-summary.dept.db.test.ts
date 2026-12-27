@@ -113,6 +113,26 @@ describe("weekly-stock-summary by department", () => {
     expect(logged).toContain("2 staff recipient(s) skipped");
   });
 
+  it("accounts that share a LINE ID get each identical summary once", async () => {
+    await sql.db.exec(`
+      INSERT INTO users (username, password_hash, name, role, vendor) VALUES ('vendA2', 'x', 'Vendor A second login', 'Vendor', 'Vendor A');
+      INSERT INTO notification_settings (username, line_user_id) VALUES ('vendA2', 'U-vendA');
+      UPDATE notification_settings SET line_user_id = 'U-solo1' WHERE username = 'admin1';
+    `);
+    try {
+      await cron();
+      const messages = sorted(messagesByUser(mocks.line));
+      expect(messages.solo1).toEqual([summaryA]);
+      expect(messages.vendA).toEqual([["low:N-A1", "low:N-B1", "exp:N-A1", "exp:N-B1"]]);
+    } finally {
+      await sql.db.exec(`
+        DELETE FROM notification_settings WHERE username = 'vendA2';
+        DELETE FROM users WHERE username = 'vendA2';
+        UPDATE notification_settings SET line_user_id = 'U-admin1' WHERE username = 'admin1';
+      `);
+    }
+  });
+
   it("the DATE driver returns a Date, yet every expDate pushed (staff and Vendor) is a YYYY-MM-DD string of the real lot day", async () => {
     await cron();
 
