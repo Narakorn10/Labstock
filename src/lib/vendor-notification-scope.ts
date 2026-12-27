@@ -29,3 +29,17 @@ export function itemsForVendor<T extends { vendor?: string | null }>(items: T[],
   if (!wanted) return [];
   return items.filter((item) => (item.vendor ?? "").trim() === wanted);
 }
+
+/**
+ * One set of already-notified LINE IDs per company, for loops that call notifyUsers once per vendor account. Accounts of
+ * one company get the same message, so a shared LINE ID gets it once. Different companies (and staff) have different
+ * items, so they never share a set: a message is only dropped when an identical one was sent.
+ */
+export function lineIdsPerVendor() {
+  const byVendor = new Map<string, Set<string>>();
+  return (vendor: string): Set<string> => {
+    const lineIds = byVendor.get(vendor) ?? new Set<string>();
+    byVendor.set(vendor, lineIds);
+    return lineIds;
+  };
+}

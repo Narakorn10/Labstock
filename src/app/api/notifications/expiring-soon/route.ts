@@ -7,7 +7,7 @@ import { departmentsReady } from "@/lib/departments-flag";
 import { andDept, departmentErrorResponse, getDepartmentScope, type DepartmentScope } from "@/lib/scoped-db";
 import { getRequestId } from "@/lib/request-observability";
 import { groupByDepartment, positiveDepartmentId, staffOfDepartment, staffWithoutDepartment } from "@/lib/notification-departments";
-import { itemsForVendor, splitRecipientsByVendor } from "@/lib/vendor-notification-scope";
+import { itemsForVendor, lineIdsPerVendor, splitRecipientsByVendor } from "@/lib/vendor-notification-scope";
 
 const ALERT_WINDOW_DAYS = 30;
 const NOTIFICATION_TYPE = "EXPIRING_SOON_30D";
@@ -103,10 +103,11 @@ async function notifyByDepartment(items: ExpiringLot[], settingsRows: Array<Reco
     staff.forEach((setting) => notifiedUsers.add(setting.username));
   }
 
+  const lineIdsOf = lineIdsPerVendor();
   for (const { vendor, row } of splitRecipientsByVendor(settingsRows).vendors) {
     const own = itemsForVendor(items, vendor);
     if (own.length === 0) continue;
-    await notifyUsers("EXPIRING_SOON", own, normalizeNotificationSettings([row]));
+    await notifyUsers("EXPIRING_SOON", own, normalizeNotificationSettings([row]), lineIdsOf(vendor));
     own.forEach((item) => reached.add(lotKey(item)));
     notifiedUsers.add(String(row.username));
   }

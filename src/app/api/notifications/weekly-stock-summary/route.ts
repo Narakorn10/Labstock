@@ -8,7 +8,7 @@ import { departmentsReady } from "@/lib/departments-flag";
 import { andDept, departmentErrorResponse, getDepartmentScope, type DepartmentScope } from "@/lib/scoped-db";
 import { getRequestId } from "@/lib/request-observability";
 import { positiveDepartmentId, staffOfDepartment, staffWithoutDepartment } from "@/lib/notification-departments";
-import { itemsForVendor, splitRecipientsByVendor } from "@/lib/vendor-notification-scope";
+import { itemsForVendor, lineIdsPerVendor, splitRecipientsByVendor } from "@/lib/vendor-notification-scope";
 
 type ExpiringItem = ExpiringSoonItem & { jobType: string; vendor: string };
 // departmentId is only present in department mode (the legacy payload keeps exactly the original keys).
@@ -157,12 +157,13 @@ export async function POST(request: Request) {
     let notifiedVendors = 0;
     // Fails closed: a Vendor whose vendor name is empty (NULL, "" or whitespace) is skipped and not counted. Names are compared
     // trimmed on both sides, so vendors that differ only by leading/trailing whitespace match.
+    const lineIdsOf = lineIdsPerVendor();
     for (const { vendor, row } of splitRecipientsByVendor(recipientRows).vendors) {
       const vendorAlerts: WeeklyStockAlertPayload = {
         lowStockItems: itemsForVendor(alerts.lowStockItems, vendor),
         expiringSoonItems: itemsForVendor(alerts.expiringSoonItems, vendor),
       };
-      await notifyUsers("WEEKLY_STOCK_ALERTS", vendorAlerts, normalizeNotificationSettings([row]));
+      await notifyUsers("WEEKLY_STOCK_ALERTS", vendorAlerts, normalizeNotificationSettings([row]), lineIdsOf(vendor));
       notifiedVendors += 1;
     }
     return NextResponse.json({
