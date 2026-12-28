@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cartFingerprint, createRequestKeyHolder } from '@/lib/client-request-key';
+import { createCartTimer } from '@/lib/work-timing';
 import { useAuth } from '@/components/auth-provider';
 import { apiClient, BarcodePattern, Lot, Reagent } from '@/lib/api-client';
 import { findMatchingReagentWithV2 } from '@/lib/barcode-parser';
@@ -75,6 +76,8 @@ export default function DispensePage() {
   const submittingRef = useRef(false);
   // One key per confirm attempt: a retry of the same cart reuses it, so the server never changes stock twice.
   const requestKeyRef = useRef(createRequestKeyHolder());
+  const workTimerRef = useRef(createCartTimer());
+  useEffect(() => { workTimerRef.current.opened(); }, []);
 
   const formatThaiDate = (value?: string) => {
     if (!value) return '-';
@@ -99,6 +102,7 @@ export default function DispensePage() {
   // Keep the ref in sync so scan handlers always work with the latest cart.
   const commitCart = (next: CartItem[]) => {
     cartRef.current = next;
+    workTimerRef.current.cartChanged(next.length);
     setCart(next);
   };
 
@@ -371,7 +375,7 @@ export default function DispensePage() {
 
       setSubmitting(true);
       setSubmitError(null);
-      const dispenseResult = await apiClient.dispenseBatch(validItems, requestKeyRef.current.keyFor(cartFingerprint('dispense', validItems)));
+      const dispenseResult = await apiClient.dispenseBatch(validItems, requestKeyRef.current.keyFor(cartFingerprint('dispense', validItems)), workTimerRef.current.timing());
       requestKeyRef.current.reset();
       setFirstUseNotice(formatFirstUseNotice(dispenseResult.firstUseLots ?? []));
 
@@ -387,6 +391,8 @@ export default function DispensePage() {
           })
           .filter((item): item is CartItem => item !== null)
       );
+      // After the cart is written, so rows that stay do not start the clock by themselves.
+      workTimerRef.current.finished();
       setLastScan(null);
 
       setFeedback({ type: 'success', msg: 'บันทึกรายการเบิกจ่ายเรียบร้อยแล้ว' });

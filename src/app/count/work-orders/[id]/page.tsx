@@ -5,7 +5,9 @@ import Link from "next/link";
 import CountRefillResult, { problemsFromError, problemsFromFailures, type RefillOutcome } from "@/components/count-refill-result";
 import CountEntryControl from "@/components/count-entry-control";
 import RefillLotPicker from "@/components/refill-lot-picker";
+import { useAuth } from "@/components/auth-provider";
 import { apiClient, type Lot } from "@/lib/api-client";
+import { countRunFinished, countRunTiming } from "@/lib/work-timing";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { checkRows, expiredQty, rowsFor, usableQty, type LotChoice, type LotRow } from "@/lib/refill-allocation";
 
@@ -22,6 +24,7 @@ const formatDateTime = (value?: string) => {
 };
 
 export default function WorkOrderDetail({ params }: { params: Promise<{ id: string }> }) {
+  const { user } = useAuth();
   const id = Number(use(params).id); const [order, setOrder] = useState<Order | null>(null); const [lots, setLots] = useState<Lot[]>([]); const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false); const [result, setResult] = useState<RefillOutcome[] | null>(null);
   const [choices, setChoices] = useState<Record<string, LotChoice>>({});
@@ -68,6 +71,8 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
     setBusy(true);
     const outcome: RefillOutcome = { workOrderId: id, dispensed: [], problems: [] };
     const complete = readyItems;
+    // Same day, same device as the count, or no timing at all.
+    const timing = user && !complete.some(isEarlier) ? countRunTiming(user.username, today) : undefined;
     pendingItems.filter((item) => !plans.get(item.itemId)?.complete).forEach((item) => {
       const available = plans.get(item.itemId)?.available || 0;
       outcome.problems.push({ itemId: item.itemId, name: item.name, kind: available ? "PARTIAL_STOCK" : "NO_STOCK", requiredQty: Number(item.requiredQty), available });
@@ -75,8 +80,9 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
     // With nothing waiting (e.g. only deactivated items left) an empty confirm closes the order.
     if (complete.length || !pendingItems.length) {
       try {
-        const res = await apiClient.confirmCountWorkOrder(id, complete.flatMap((item) => plans.get(item.itemId)!.rows.map((row) => ({ itemId: item.itemId, ...row }))));
+        const res = await apiClient.confirmCountWorkOrder(id, complete.flatMap((item) => plans.get(item.itemId)!.rows.map((row) => ({ itemId: item.itemId, ...row }))), timing);
         outcome.dispensed = res.dispensed;
+        if (user && timing && res.dispensed.length) countRunFinished(user.username, today);
         outcome.problems.push(...problemsFromFailures(res.failed));
         setMessage(res.message);
       } catch (error: unknown) {

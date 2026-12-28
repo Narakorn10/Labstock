@@ -60,3 +60,36 @@ describe("Count confirm API error responses", () => {
     expect(JSON.parse(text)).toMatchObject({ code: "INTERNAL_ERROR", requestId: "req-1" });
   });
 });
+
+describe("count confirm timing", () => {
+  const TIMING = { runId: "run-1", sinceOpenMs: 9000, sinceFirstItemMs: 6000, longestGapMs: 2000 };
+  /** details column of the app_events row written by the last request */
+  const savedDetails = () => {
+    const call = mocks.sql.mock.calls.filter(([strings]) => Array.isArray(strings) && strings.join("").includes("INSERT INTO app_events") && strings.join("").includes("duration_ms")).at(-1)!;
+    return JSON.parse(call.slice(1).find((value) => typeof value === "string" && value.startsWith("{")) as string);
+  };
+  const send = () => POST(new Request("http://localhost/api/count-work-orders/7/confirm", {
+    method: "POST", body: JSON.stringify({ allocations: [{ itemId: "R1", inventoryId: 1, qty: 2 }], timing: TIMING }),
+  }), routeContext);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.getAuthenticatedUser.mockResolvedValue({ username: "staff", role: "Operator" });
+  });
+
+  it("is stored when something was dispensed", async () => {
+    mocks.confirmCountWorkOrder.mockResolvedValue({ status: "CONFIRMED", message: "", dispensed: [{ itemId: "R1" }], failed: [], remaining: [] });
+    expect((await send()).status).toBe(200);
+    expect(savedDetails()).toMatchObject({ workOrderId: 7, timing: TIMING });
+  });
+
+  it("is not stored when nothing was dispensed", async () => {
+    mocks.confirmCountWorkOrder.mockResolvedValue({ status: "CONFIRMED", message: "", dispensed: [], failed: [], remaining: [] });
+    expect((await send()).status).toBe(200);
+    expect(savedDetails()).not.toHaveProperty("timing");
+    mocks.confirmCountWorkOrder.mockRejectedValue(new CountConfirmError("x", [] as never, [] as never));
+    expect((await send()).status).toBe(409);
+    expect(savedDetails()).not.toHaveProperty("timing");
+  });
+});

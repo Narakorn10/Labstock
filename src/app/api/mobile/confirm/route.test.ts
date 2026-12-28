@@ -547,3 +547,42 @@ describe("POST /api/mobile/confirm PIN attempt limiting", () => {
     expect(updateCalls()[0].slice(1)).toEqual([7]);
   });
 });
+
+describe("mobile dispense timing", () => {
+  const TIMING = { runId: "run-1", sinceOpenMs: 9000, sinceFirstItemMs: 6000, longestGapMs: 2000 };
+  /** details column of the app_events row written by the last request */
+  const savedDetails = () => {
+    const call = mocks.sql.mock.calls.filter(([strings]) => Array.isArray(strings) && strings.join("").includes("INSERT INTO app_events") && strings.join("").includes("duration_ms")).at(-1)!;
+    return JSON.parse(call.slice(1).find((value) => typeof value === "string" && value.startsWith("{")) as string);
+  };
+  const send = (body: Record<string, unknown> = {}) => post({ mode: "dispense", username: "op", pin: "1234", batchItems: item, timing: TIMING, ...body });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.departmentsReady.mockResolvedValue(false);
+    mocks.hasUserPinColumn.mockResolvedValue(true);
+    mocks.roleHasMenu.mockResolvedValue(true);
+    mocks.verifyUserPin.mockResolvedValue({ username: "op", name: "Op", role: "Operator" });
+    mocks.runReceiveBatch.mockResolvedValue({ success: true });
+    mocks.runDispenseBatch.mockResolvedValue({ success: true });
+  });
+
+  it("is stored for a dispense", async () => {
+    expect((await send()).status).toBe(200);
+    expect(savedDetails()).toMatchObject({ mode: "dispense", timing: TIMING });
+  });
+
+  it("is not stored before the user is verified", async () => {
+    mocks.verifyUserPin.mockResolvedValue(null);
+    expect((await send()).status).toBe(401);
+    expect(savedDetails()).not.toHaveProperty("timing");
+  });
+
+  it("is not stored for a receive or a replayed dispense", async () => {
+    expect((await send({ mode: "receive" })).status).toBe(200);
+    expect(savedDetails()).not.toHaveProperty("timing");
+    mocks.runDispenseBatch.mockResolvedValue({ success: true, duplicate: true });
+    expect((await send()).status).toBe(200);
+    expect(savedDetails()).not.toHaveProperty("timing");
+  });
+});
