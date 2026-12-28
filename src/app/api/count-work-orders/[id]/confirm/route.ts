@@ -12,14 +12,14 @@ export const POST = trackRoute<{ params: Promise<{ id: string }> }>({ action: "c
     ctx.user = user;
     const scope = await getDepartmentScope(user);
     const id = Number((await params).id);
-    const body = await request.json() as { allocations?: Array<{ itemId: string; inventoryId: number; qty: number }> };
+    const body = await request.json() as { allocations?: Array<{ itemId: string; inventoryId: number; qty: number }>; timing?: unknown };
     const allocations = body.allocations || [];
     ctx.details = { workOrderId: id, count: allocations.length, items: allocations };
     try {
       const result = await confirmCountWorkOrder(user, id, allocations, {
         userAgent: request.headers.get("user-agent") || "Unknown", ipAddress: request.headers.get("x-forwarded-for") || "Unknown",
       }, scope);
-      ctx.details = { workOrderId: id, count: allocations.length, status: result.status, dispensedCount: result.dispensed.length, failed: result.failed, remainingCount: result.remaining.length };
+      ctx.details = { workOrderId: id, count: allocations.length, status: result.status, dispensedCount: result.dispensed.length, failed: result.failed, remainingCount: result.remaining.length, timing: result.dispensed.length ? body.timing : undefined };
       return NextResponse.json(result);
     } catch (error) {
       if (!(error instanceof CountConfirmError)) throw error;

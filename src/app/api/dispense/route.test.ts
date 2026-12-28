@@ -192,3 +192,42 @@ describe("dispense API error responses", () => {
     expect((await response.json()).requestId).toBe("req-abc-123");
   });
 });
+
+describe("dispense timing", () => {
+  const TIMING = { runId: "run-1", sinceOpenMs: 9000, sinceFirstItemMs: 6000, longestGapMs: 2000 };
+  /** details column of the app_events row written by the last request */
+  const savedDetails = () => {
+    const call = mocks.sql.mock.calls.filter(([strings]) => Array.isArray(strings) && strings.join("").includes("INSERT INTO app_events") && strings.join("").includes("duration_ms")).at(-1)!;
+    return JSON.parse(call.slice(1).find((value) => typeof value === "string" && value.startsWith("{")) as string);
+  };
+  const items = [{ itemId: "CHEM-R-001", lotNo: "L1", qty: 1, inventoryId: 1 }];
+  const send = (timing: unknown) => POST(dispenseRequest({ body: JSON.stringify({ batchItems: items, clientRequestId: "key-1", timing }) }));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.hasMenuPermission.mockResolvedValue({ user: { username: "staff", name: "Staff", role: "Operator" }, allowed: true });
+    mocks.runDispenseBatch.mockResolvedValue({ success: true });
+  });
+
+  it("is stored next to the items, and is never handed to the stock code", async () => {
+    expect((await send(TIMING)).status).toBe(200);
+    expect(savedDetails()).toMatchObject({ count: 1, timing: TIMING });
+    expect(JSON.stringify(mocks.runDispenseBatch.mock.calls[0])).not.toContain("run-1");
+  });
+
+  it.each([["missing", undefined], ["text", "fast"], ["negative", { ...TIMING, sinceOpenMs: -5 }]])("dispenses as before when it is %s", async (_name, timing) => {
+    expect((await send(timing)).status).toBe(200);
+    expect(mocks.runDispenseBatch).toHaveBeenCalledTimes(1);
+    expect(savedDetails()).not.toHaveProperty("timing");
+  });
+
+  it("is not stored for a replayed or a failed request", async () => {
+    mocks.runDispenseBatch.mockResolvedValue({ success: true, duplicate: true });
+    expect((await send(TIMING)).status).toBe(200);
+    expect(savedDetails()).not.toHaveProperty("timing");
+    mocks.runDispenseBatch.mockRejectedValue(new Error("boom"));
+    expect((await send(TIMING)).status).toBeGreaterThanOrEqual(400);
+    expect(savedDetails()).not.toHaveProperty("timing");
+  });
+});

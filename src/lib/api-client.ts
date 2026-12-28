@@ -4,6 +4,7 @@ import type { CentralCountState, CentralEntry, SaveResult } from '@/lib/central-
 import type { ConfirmResult } from '@/lib/count-work-orders';
 import type { ItemUsageDetail } from '@/lib/reagent-item-usage';
 import type { NewLotNotice } from '@/lib/new-lot-notice';
+import type { WorkTiming } from '@/lib/work-timing';
 
 // Create axios instance
 const instance = axios.create();
@@ -387,8 +388,8 @@ export const apiClient = {
     return res.data;
   },
 
-  dispenseBatch: async (batchItems: BatchItem[], clientRequestId?: string) => {
-    const res = await instance.post<ApiResponse>('/api/dispense', { batchItems, clientRequestId });
+  dispenseBatch: async (batchItems: BatchItem[], clientRequestId?: string, timing?: WorkTiming) => {
+    const res = await instance.post<ApiResponse>('/api/dispense', { batchItems, clientRequestId, timing });
     return res.data;
   },
 
@@ -399,8 +400,8 @@ export const apiClient = {
   listRecentlyCountedItems: async () => (await instance.get<string[]>('/api/count-work-orders/recent-items')).data,
   saveCountWorkOrder: async (jobType: string, items: Array<{ itemId: string; countedQty: number }>) =>
     (await instance.post<{ id: number | null; savedCount: number; alreadyDispensed: string[]; alreadyDispensedDetails: Array<{ itemId: string; workOrderId: number; refilledAt: string }> }>('/api/count-work-orders', { jobType, items })).data,
-  confirmCountWorkOrder: async (id: number, allocations: Array<{ itemId: string; inventoryId: number; qty: number }>) =>
-    (await instance.post<ConfirmResult>(`/api/count-work-orders/${id}/confirm`, { allocations })).data,
+  confirmCountWorkOrder: async (id: number, allocations: Array<{ itemId: string; inventoryId: number; qty: number }>, timing?: WorkTiming) =>
+    (await instance.post<ConfirmResult>(`/api/count-work-orders/${id}/confirm`, { allocations, timing })).data,
   getCountWorkOrder: async (id: number) => (await instance.get(`/api/count-work-orders/${id}`)).data,
   updateCountWorkOrder: async (id: number, items: Array<{ itemId: string; countedQty: number }>) => (await instance.patch(`/api/count-work-orders/${id}`, { items })).data,
   getCountWorkOrderLots: async (id: number) => (await instance.get<Lot[]>(`/api/count-work-orders/${id}/lots`)).data,

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { cartFingerprint, createRequestKeyHolder } from '@/lib/client-request-key';
+import { createCartTimer } from '@/lib/work-timing';
 import Link from 'next/link';
 import Modal from '@/components/modal';
 import QtyStepper from '@/components/mobile/qty-stepper';
@@ -99,12 +100,15 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
   const submittingRef = useRef(false);
   // One key per confirm attempt: a retry of the same cart reuses it, so the server never changes stock twice.
   const requestKeyRef = useRef(createRequestKeyHolder());
+  const workTimerRef = useRef(createCartTimer());
+  useEffect(() => { workTimerRef.current.opened(); }, []);
 
   const isReceive = mode === 'receive';
 
   // Single write path for the cart: the ref is updated synchronously so back-to-back scans never read a stale cart.
   const commitCart = useCallback((next: MobileCartItem[]) => {
     cartRef.current = next;
+    workTimerRef.current.cartChanged(next.length);
     setCart(next);
   }, []);
 
@@ -510,6 +514,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
             lineIdToken,
             batchItems: validItems,
             clientRequestId: requestKeyRef.current.keyFor(cartFingerprint(mode, validItems)),
+            timing: isReceive ? undefined : workTimerRef.current.timing(),
           }),
         });
 
@@ -518,6 +523,7 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
           throw new Error(result.error || 'ส่งรายการไม่สำเร็จ');
         }
         requestKeyRef.current.reset();
+        workTimerRef.current.finished();
 
         setFeedback({
           type: 'success',

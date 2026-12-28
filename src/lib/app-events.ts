@@ -1,6 +1,7 @@
 import sql from "./db";
 import { toApiError } from "./api-response";
 import { getRequestId } from "./request-observability";
+import { parseTiming } from "./work-timing";
 
 /**
  * Activity log for important API actions: who did what, and why it failed.
@@ -64,6 +65,8 @@ export function summarizeDetails(input: unknown): Record<string, unknown> {
     out[key] = list.filter(isPlainObject).slice(0, MAX_LIST_ITEMS).map(pickScalars);
     out[`${key}Total`] = list.length;
   }
+  const timing = parseTiming(input.timing);
+  if (timing) out.timing = timing;
   return out;
 }
 

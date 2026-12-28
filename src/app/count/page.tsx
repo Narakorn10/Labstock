@@ -28,6 +28,7 @@ import { groupBy, inGroup, keepAvailable, machineGroups, nextPendingId, splitByU
 import { countStorageKey, parseDrafts, splitByDay, type CountDraft } from "@/lib/count-local-state";
 import { checkRows, defaultRows, expiredQty, usableQty, type LotRow } from "@/lib/refill-allocation";
 import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
+import { countRunOpened, countRunTiming, countRunTouched } from "@/lib/work-timing";
 import { apiClient, type CountWorkOrderSummary, type Reagent } from "@/lib/api-client";
 
 interface CountItem extends Reagent {
@@ -148,6 +149,7 @@ export default function CountPage() {
 
   useEffect(() => {
     if (authLoading || !user) return;
+    countRunOpened(user.username, bangkokToday());
     // Which reagents are counted is only a view: when it cannot be read the page lists every reagent and says so.
     const recent = apiClient.listRecentlyCountedItems().catch((error: unknown) => {
       setApiError(parseApiError(error, "โหลดกลุ่มน้ำยาที่ต้องนับไม่สำเร็จ จึงแสดงทุกตัว"));
@@ -252,6 +254,7 @@ export default function CountPage() {
   };
 
   const setCount = (itemId: string, actual: number | "") => {
+    if (user) countRunTouched(user.username, bangkokToday());
     setTouchedIds((ids) => ids.includes(itemId) ? ids : [...ids, itemId]);
     setReagents((items) => items.map((item) => item.itemId === itemId ? { ...item, actual, countedOn: actual === "" ? undefined : bangkokToday(), refilled: false } : item));
   };
@@ -309,6 +312,8 @@ export default function CountPage() {
       byJob.set(job, [...(byJob.get(job) || []), entry]);
     });
     const outcomes: RefillOutcome[] = [];
+    // Counts from an earlier day have no start time today, so such a refill is left out of the timing.
+    const timing = user && included.every((entry) => entry.countedOn === preview.today) ? countRunTiming(user.username, preview.today) : undefined;
     for (const [jobType, entries] of byJob) {
       const outcome: RefillOutcome = { workOrderId: null, jobType: jobType || undefined, dispensed: [], problems: [] };
       outcomes.push(outcome);
@@ -326,7 +331,7 @@ export default function CountPage() {
         });
         if (!complete.length || workOrder.id === null) continue;
         try {
-          const result = await apiClient.confirmCountWorkOrder(workOrder.id, complete.flatMap((entry) => entry.rows.map((row) => ({ itemId: entry.item.itemId, inventoryId: row.inventoryId, qty: row.qty }))));
+          const result = await apiClient.confirmCountWorkOrder(workOrder.id, complete.flatMap((entry) => entry.rows.map((row) => ({ itemId: entry.item.itemId, inventoryId: row.inventoryId, qty: row.qty }))), timing);
           outcome.dispensed = result.dispensed;
           outcome.problems.push(...problemsFromFailures(result.failed));
         } catch (error: unknown) {

@@ -2,6 +2,7 @@
 
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cartFingerprint, createRequestKeyHolder } from "@/lib/client-request-key";
+import { createCartTimer } from "@/lib/work-timing";
 import Image from "next/image";
 import liff from "@line/liff";
 import {
@@ -107,9 +108,12 @@ export default function LiffDispenseWorkflow() {
   const submittingRef = useRef<boolean>(false);
   // One key per confirm attempt: a retry of the same cart reuses it, so the server never changes stock twice.
   const requestKeyRef = useRef(createRequestKeyHolder());
+  const workTimerRef = useRef(createCartTimer());
+  useEffect(() => { workTimerRef.current.opened(); }, []);
 
   const commitCart = (next: MobileCartItem[]) => {
     cartRef.current = next;
+    workTimerRef.current.cartChanged(next.length);
     setCart(next);
   };
 
@@ -486,6 +490,7 @@ export default function LiffDispenseWorkflow() {
           lineIdToken: idToken,
           batchItems: validItems,
           clientRequestId: requestKeyRef.current.keyFor(cartFingerprint("dispense", validItems)),
+          timing: workTimerRef.current.timing(),
         }),
       });
 
@@ -494,6 +499,7 @@ export default function LiffDispenseWorkflow() {
         throw new Error(result.error || "ส่งรายการไม่สำเร็จ");
       }
       requestKeyRef.current.reset();
+      workTimerRef.current.finished();
 
       setFeedback({
         type: "success",

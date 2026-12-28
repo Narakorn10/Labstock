@@ -21,6 +21,7 @@ export const POST = trackRoute({ action: "mobile.confirm" }, async (request: Req
       lineIdToken?: string;
       batchItems?: StockBatchItem[];
       clientRequestId?: string;
+      timing?: unknown;
     };
 
     const mode = body.mode;
@@ -114,6 +115,9 @@ export const POST = trackRoute({ action: "mobile.confirm" }, async (request: Req
     const result = mode === "receive"
       ? await runReceiveBatch(batchItems, user, { userAgent, ipAddress }, await getDepartmentScope(user), { requestKey })
       : await runDispenseBatch(batchItems, user, { userAgent, ipAddress }, await getDepartmentScope(user), { requestKey });
+
+    // Only after the user is verified and the stock really moved: a replayed request would count the same dispense twice.
+    if (mode === "dispense" && !result.duplicate) ctx.details = { ...(ctx.details as object), timing: body.timing };
 
     return NextResponse.json({
       ...result,

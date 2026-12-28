@@ -17,7 +17,7 @@ export const POST = trackRoute({ action: "dispense" }, async (request: Request, 
       return apiError("FORBIDDEN", { requestId: ctx.requestId });
     }
 
-    const { batchItems, clientRequestId } = await request.json();
+    const { batchItems, clientRequestId, timing } = await request.json();
     ctx.details = { count: Array.isArray(batchItems) ? batchItems.length : undefined, items: batchItems };
     if (!Array.isArray(batchItems) || batchItems.length === 0) {
       return apiError("VALIDATION_FAILED", { requestId: ctx.requestId });
@@ -27,6 +27,8 @@ export const POST = trackRoute({ action: "dispense" }, async (request: Request, 
 
     const scope = await getDepartmentScope(user);
     const result = await runDispenseBatch(batchItems, user, { userAgent, ipAddress }, scope, { requestKey: normalizeRequestKey(clientRequestId) });
+    // Only for stock that really moved: a replayed request would count the same dispense twice.
+    if (!result.duplicate) ctx.details = { ...(ctx.details as object), timing };
     return NextResponse.json(result);
   } catch (error: unknown) {
     return ctx.fail(error);
