@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { countRunOpened, countRunTiming, countRunTouched, createCartTimer, MAX_TIMING_MS, newRun, parseTiming, runTiming, touchRun } from "./work-timing";
+import { countRunCleared, countRunFinished, countRunOpened, countRunTiming, countRunTouched, createCartTimer, MAX_TIMING_MS, newRun, parseTiming, runTiming, touchRun } from "./work-timing";
 
 const VALID = { runId: "run-1", sinceOpenMs: 5000, sinceFirstItemMs: 3000, longestGapMs: 1000 };
 
@@ -86,6 +86,27 @@ describe("count run", () => {
     const first = countRunTiming("Mam", "2026-12-28", 11_000)!;
     expect(first).toMatchObject({ sinceOpenMs: 10_000, sinceFirstItemMs: 6000 });
     expect(countRunTiming("Mam", "2026-12-28", 12_000)!.runId).toBe(first.runId);
+  });
+
+  it("gives a second count after a refill its own run, but not the rest of the first count", () => {
+    countRunOpened("mam", "2026-12-28", 0);
+    countRunTouched("mam", "2026-12-28", 1000);
+    const first = countRunTiming("mam", "2026-12-28", 5000)!;
+    countRunFinished("mam", "2026-12-28");
+    expect(countRunTiming("mam", "2026-12-28", 6000)!.runId).toBe(first.runId);
+    countRunTouched("mam", "2026-12-28", 900_000);
+    countRunTouched("mam", "2026-12-28", 901_000);
+    const second = countRunTiming("mam", "2026-12-28", 902_000)!;
+    expect(second).toMatchObject({ sinceOpenMs: null, sinceFirstItemMs: 2000 });
+    expect(second.runId).not.toBe(first.runId);
+  });
+
+  it("starts the clock again when all counts are cleared, but keeps the opening time", () => {
+    countRunOpened("mam", "2026-12-28", 0);
+    countRunTouched("mam", "2026-12-28", 1000);
+    countRunCleared("mam", "2026-12-28");
+    countRunTouched("mam", "2026-12-28", 50_000);
+    expect(countRunTiming("mam", "2026-12-28", 60_000)).toMatchObject({ sinceOpenMs: 60_000, sinceFirstItemMs: 10_000 });
   });
 
   it("starts again on another day and for another user", () => {

@@ -7,7 +7,7 @@ import CountEntryControl from "@/components/count-entry-control";
 import RefillLotPicker from "@/components/refill-lot-picker";
 import { useAuth } from "@/components/auth-provider";
 import { apiClient, type Lot } from "@/lib/api-client";
-import { countRunTiming } from "@/lib/work-timing";
+import { countRunFinished, countRunTiming } from "@/lib/work-timing";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { checkRows, expiredQty, rowsFor, usableQty, type LotChoice, type LotRow } from "@/lib/refill-allocation";
 
@@ -82,6 +82,7 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
       try {
         const res = await apiClient.confirmCountWorkOrder(id, complete.flatMap((item) => plans.get(item.itemId)!.rows.map((row) => ({ itemId: item.itemId, ...row }))), timing);
         outcome.dispensed = res.dispensed;
+        if (user && timing && res.dispensed.length) countRunFinished(user.username, today);
         outcome.problems.push(...problemsFromFailures(res.failed));
         setMessage(res.message);
       } catch (error: unknown) {

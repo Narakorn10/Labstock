@@ -523,7 +523,6 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
           throw new Error(result.error || 'ส่งรายการไม่สำเร็จ');
         }
         requestKeyRef.current.reset();
-        workTimerRef.current.finished();
 
         setFeedback({
           type: 'success',
@@ -549,6 +548,8 @@ export default function MobileStockWorkflow({ mode, lineApprover, lineIdToken }:
           setLastScan(null);
         }
 
+        // After the cart is written, so rows that stay do not start the clock by themselves.
+        workTimerRef.current.finished();
         setLastAdded(null);
         setApproverPin('');
         setConfirmOpen(false);

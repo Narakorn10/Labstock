@@ -22,6 +22,8 @@ export interface WorkRun {
   firstAt: number | null;
   lastAt: number | null;
   longestGapMs: number;
+  /** Something was dispensed: the next count entry starts a new run */
+  done?: boolean;
 }
 
 export const MAX_TIMING_MS = 24 * 60 * 60 * 1000;
@@ -82,7 +84,10 @@ export function createCartTimer(clock: () => number = Date.now) {
   };
 }
 
-/** One run per user per Thai day on this device. It survives a reload, like the counts typed on the page. */
+/**
+ * The run of the count pages, per user and Thai day on this device. It survives a reload, like the counts typed on
+ * the page. After a refill it ends at the next entry, not at once: the rest of the same count can still be confirmed.
+ */
 const countRunKey = (username: string, day: string) => `labstock_count_run:${encodeURIComponent(username.trim().toLowerCase())}:${day}`;
 
 const isTime = (value: unknown) => value === null || (typeof value === "number" && Number.isFinite(value));
@@ -103,7 +108,25 @@ export function countRunOpened(username: string, day: string, now: number = Date
 export function countRunTouched(username: string, day: string, now: number = Date.now()): void {
   quietly(() => {
     const key = countRunKey(username, day);
-    localStorage.setItem(key, JSON.stringify(touchRun(readCountRun(key) ?? newRun(null), now)));
+    const run = readCountRun(key);
+    localStorage.setItem(key, JSON.stringify(touchRun(run && !run.done ? run : newRun(null), now)));
+  });
+}
+
+export function countRunFinished(username: string, day: string): void {
+  quietly(() => {
+    const key = countRunKey(username, day);
+    const run = readCountRun(key);
+    if (run) localStorage.setItem(key, JSON.stringify({ ...run, done: true }));
+  });
+}
+
+/** All counts were cleared: the next entry starts the clock again, the opening time stays. */
+export function countRunCleared(username: string, day: string): void {
+  quietly(() => {
+    const key = countRunKey(username, day);
+    const run = readCountRun(key);
+    if (run) localStorage.setItem(key, JSON.stringify(newRun(run.done ? null : run.openedAt)));
   });
 }
 

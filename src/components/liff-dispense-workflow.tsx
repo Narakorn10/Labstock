@@ -499,7 +499,6 @@ export default function LiffDispenseWorkflow() {
         throw new Error(result.error || "ส่งรายการไม่สำเร็จ");
       }
       requestKeyRef.current.reset();
-      workTimerRef.current.finished();
 
       setFeedback({
         type: "success",
@@ -515,6 +514,8 @@ export default function LiffDispenseWorkflow() {
           })
           .filter((item) => item.qty > 0)
       );
+      // After the cart is written, so rows that stay do not start the clock by themselves.
+      workTimerRef.current.finished();
       setLastScan(null);
       setApproverPin("");
       setPurpose("");

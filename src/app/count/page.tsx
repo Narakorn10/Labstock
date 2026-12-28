@@ -28,7 +28,7 @@ import { groupBy, inGroup, keepAvailable, machineGroups, nextPendingId, splitByU
 import { countStorageKey, parseDrafts, splitByDay, type CountDraft } from "@/lib/count-local-state";
 import { checkRows, defaultRows, expiredQty, usableQty, type LotRow } from "@/lib/refill-allocation";
 import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
-import { countRunOpened, countRunTiming, countRunTouched } from "@/lib/work-timing";
+import { countRunCleared, countRunFinished, countRunOpened, countRunTiming, countRunTouched } from "@/lib/work-timing";
 import { apiClient, type CountWorkOrderSummary, type Reagent } from "@/lib/api-client";
 
 interface CountItem extends Reagent {
@@ -262,6 +262,7 @@ export default function CountPage() {
   const handleClearAll = () => {
     if (!window.confirm("ต้องการล้างยอดนับค้างทั้งหมดหรือไม่? รายการในคลังและประวัติการเบิกจะไม่ถูกเปลี่ยน")) return;
     setReagents((items) => items.map((item) => ({ ...item, actual: "", countedOn: item.refilled ? item.countedOn : undefined })));
+    if (user) countRunCleared(user.username, bangkokToday());
     setFeedback({ type: "success", msg: "ล้างยอดนับค้างแล้ว" });
   };
 
@@ -342,6 +343,7 @@ export default function CountPage() {
       }
     }
     const dispensedIds = outcomes.flatMap((outcome) => outcome.dispensed.map((item) => item.itemId));
+    if (user && dispensedIds.length) countRunFinished(user.username, preview.today);
     try {
       await refreshFromServer(dispensedIds, dispensedIds);
     } catch (error) {

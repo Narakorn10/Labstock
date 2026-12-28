@@ -377,7 +377,6 @@ export default function DispensePage() {
       setSubmitError(null);
       const dispenseResult = await apiClient.dispenseBatch(validItems, requestKeyRef.current.keyFor(cartFingerprint('dispense', validItems)), workTimerRef.current.timing());
       requestKeyRef.current.reset();
-      workTimerRef.current.finished();
       setFirstUseNotice(formatFirstUseNotice(dispenseResult.firstUseLots ?? []));
 
       commitCart(
@@ -392,6 +391,8 @@ export default function DispensePage() {
           })
           .filter((item): item is CartItem => item !== null)
       );
+      // After the cart is written, so rows that stay do not start the clock by themselves.
+      workTimerRef.current.finished();
       setLastScan(null);
 
       setFeedback({ type: 'success', msg: 'บันทึกรายการเบิกจ่ายเรียบร้อยแล้ว' });
