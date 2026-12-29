@@ -108,10 +108,12 @@ describe("large Vendor catalogue (PCL has 116 active reagents in production)", (
 });
 
 describe("creating an order with a reagent that has no order policy (real Postgres)", () => {
-  it("requires a reason", async () => {
-    await expect(createPurchaseOrderWithAudit(order([
+  it("does not require a reason from the lab, and still records a manual quantity", async () => {
+    await createPurchaseOrderWithAudit(order([
       { item_id: "NOPOL-1", item_name: "No-policy reagent", quantity: 3, unit: "box", selected_basis: "DYNAMIC" },
-    ]))).rejects.toMatchObject({ status: 400, message: expect.stringContaining("ยังไม่ได้ตั้งนโยบายสั่งซื้อ") });
+    ]));
+    const lines = await sql`SELECT selected_basis, override_reason FROM purchase_order_items WHERE item_id = 'NOPOL-1'`;
+    expect(lines[0]).toEqual({ selected_basis: "MANUAL", override_reason: null });
   });
 
   it("creates the order as a manual line with the reason and the NO_ORDER_POLICY flag", async () => {

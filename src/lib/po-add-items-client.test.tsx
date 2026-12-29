@@ -6,15 +6,15 @@ import { buildAddItemsBody, canSubmitLines, isLineComplete, type NewLine } from 
 const line = (over: Partial<NewLine> = {}): NewLine => ({ item_id: "LAB-000001", item_name: "Reagent 1", unit: "box", quantity: "3", reason: "ขาดช่วงใช้งาน", ...over });
 
 describe("add-items lines", () => {
-  it("a line needs a whole quantity of at least 1 and a reason", () => {
+  it("a line needs a whole quantity of at least 1; the reason is optional", () => {
     expect(isLineComplete(line())).toBe(true);
     for (const quantity of ["", "0", "-2", "1.5", "abc", "1e3", " ", "1234567890"]) expect(isLineComplete(line({ quantity })), quantity).toBe(false);
-    expect(isLineComplete(line({ reason: "   " }))).toBe(false);
+    expect(isLineComplete(line({ reason: "   " }))).toBe(true);
   });
 
   it("cannot be submitted when empty, incomplete or repeated", () => {
     expect(canSubmitLines([])).toBe(false);
-    expect(canSubmitLines([line(), line({ item_id: "X-LEGACY", reason: "" })])).toBe(false);
+    expect(canSubmitLines([line(), line({ item_id: "X-LEGACY", reason: "" })])).toBe(true);
     expect(canSubmitLines([line(), line()])).toBe(false);
     expect(canSubmitLines([line(), line({ item_id: "X-LEGACY" })])).toBe(true);
   });

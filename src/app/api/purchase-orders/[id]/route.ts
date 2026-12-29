@@ -349,12 +349,6 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         if (currentItems.length !== updatedItems.length || updatedItems.some((item) => !currentItems.some((row) => row.item_id === item.item_id))) {
           return NextResponse.json({ error: "Items cannot be added or removed after the purchase order is created" }, { status: 400 });
         }
-        if (updatedItems.some((item) => {
-          const current = currentItems.find((row) => row.item_id === item.item_id);
-          return Number(current?.quantity) !== item.quantity && !item.override_reason?.trim();
-        })) {
-          return NextResponse.json({ error: "Please provide a reason for every manually changed quantity" }, { status: 400 });
-        }
 
         const expectedDate = body.expected_date === undefined ? po.expected_date : (body.expected_date || null);
         const itemJson = JSON.stringify(updatedItems);

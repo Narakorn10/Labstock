@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import liff from "@line/liff";
 import { Check, ClipboardList, Loader2, PackageCheck, RefreshCw, Search, Send, ShieldCheck, ShoppingCart, X, XCircle } from "lucide-react";
 import QtyStepper from "@/components/mobile/qty-stepper";
+import { LiffCatalogSuggestion, LiffSuggestionDetails } from "@/components/liff-suggestion";
+import { policyLabel } from "@/lib/order-suggestion-text";
 
 type LinkedUser = { username: string; name: string; role: string };
 type VendorOption = { vendor: string; item_count: number };
@@ -234,7 +236,7 @@ export default function LiffOrderWorkflow() {
     });
   };
 
-  // Any change to the quantity is a manual override, which then requires a reason. The value can be 0 while typing; submit rejects it.
+  // Any change to the quantity is a manual override, with an optional reason. The value can be 0 while typing; submit rejects it.
   const setQuantity = (itemId: string, quantity: number) => {
     setDraftItems((current) => current.map((item) => (
       item.item_id === itemId && item.quantity !== quantity ? { ...item, quantity: Math.max(0, quantity), selected_basis: "MANUAL" } : item
@@ -264,11 +266,6 @@ export default function LiffOrderWorkflow() {
     const zeroQuantity = draftItems.find((item) => !(item.quantity > 0));
     if (zeroQuantity) {
       setError(`กรุณาระบุจำนวนมากกว่า 0 ของ ${zeroQuantity.item_name}`);
-      return;
-    }
-    const missingReason = draftItems.find((item) => item.selected_basis === "MANUAL" && !item.override_reason?.trim());
-    if (missingReason) {
-      setError(`กรุณาระบุเหตุผลที่แก้จำนวนของ ${missingReason.item_name}`);
       return;
     }
     setBusy(true);
@@ -403,9 +400,8 @@ export default function LiffOrderWorkflow() {
                 {catalog.map((item) => (
                   <button type="button" key={item.item_id} onClick={() => addItem(item)} className="w-full rounded-2xl border border-line bg-white p-3 text-left active:scale-[0.99]">
                     <div className="flex justify-between gap-3"><span className="text-sm font-medium">{item.name}</span><span className="shrink-0 text-xs font-medium text-crit">{item.quantity} {item.unit}</span></div>
-                    <p className="mt-1 text-xs text-ink-muted">{item.item_id} · แล็บอนุมัติ {item.policy_order_qty} · คำนวณสด {item.dynamic_order_qty} {item.unit}</p>
-                    {item.policy_configured === false && <p className="mt-1 text-xs font-medium text-crit">ยังไม่ได้ตั้งนโยบายสั่งซื้อ — เพิ่มได้ แต่ต้องระบุเหตุผล</p>}
-                    {!item.auto_selectable && item.review_reasons.some((reason) => reason !== "NO_ORDER_POLICY") && <p className="mt-1 text-xs font-medium text-warn">ตรวจสอบเองก่อนเลือก: {item.review_reasons.filter((reason) => reason !== "NO_ORDER_POLICY").join(", ")}</p>}
+                    <LiffCatalogSuggestion itemId={item.item_id} unit={item.unit} policyQty={item.policy_order_qty} dynamicQty={item.dynamic_order_qty} reviewReasons={item.review_reasons} autoSelectable={item.auto_selectable} />
+                    {item.policy_configured === false && <p className="mt-1 text-xs font-medium text-crit">ยังไม่ได้ตั้งนโยบายสั่งซื้อ — เพิ่มได้ กรอกจำนวนเอง</p>}
                   </button>
                 ))}
               </section>
@@ -431,10 +427,10 @@ export default function LiffOrderWorkflow() {
                     {item.policy_order_qty !== undefined && item.policy_configured !== false && (
                       <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
                         <button type="button" onClick={() => chooseQuantityBasis(item.item_id, "POLICY")} aria-pressed={item.selected_basis === "POLICY"} className={`min-h-11 rounded-xl border p-2 text-left ${item.selected_basis === "POLICY" ? "border-line-green-ink bg-[#e6f9ee]" : "border-line"}`}>
-                          <span className="block text-[11px] text-ink-muted">แล็บอนุมัติ</span><span className="font-semibold">{item.policy_order_qty}</span>
+                          <span className="block text-[11px] text-ink-muted">{policyLabel(item.review_reasons ?? [])}</span><span className="font-semibold">{item.policy_order_qty}</span>
                         </button>
                         <button type="button" onClick={() => chooseQuantityBasis(item.item_id, "DYNAMIC")} disabled={!item.dynamic_order_qty} aria-pressed={item.selected_basis === "DYNAMIC"} className={`min-h-11 rounded-xl border p-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${item.selected_basis === "DYNAMIC" ? "border-ink bg-[#f6f6f7]" : "border-line"}`}>
-                          <span className="block text-[11px] text-ink-muted">คำนวณสด</span><span className="font-semibold">{item.dynamic_order_qty}</span>
+                          <span className="block text-[11px] text-ink-muted">ตามการใช้จริง</span><span className="font-semibold">{item.dynamic_order_qty}</span>
                         </button>
                       </div>
                     )}
@@ -445,15 +441,11 @@ export default function LiffOrderWorkflow() {
                     </div>
 
                     {item.policy_order_qty !== undefined && item.policy_configured !== false && (
-                      <div className="mt-2 space-y-1.5 text-xs text-ink-muted">
-                        <p>ความเชื่อมั่น {item.confidence === "high" ? "สูง" : item.confidence === "low" ? "ต่ำ" : "ยังไม่มีข้อมูล"}</p>
-                        {item.suggestion_context && <p className="rounded-lg bg-[#f6f6f7] p-2">รอบสั่ง {item.suggestion_context.horizon_days} วัน; ระยะรอของ {item.suggestion_context.lead_time_days} วัน: คาดเหลือ {item.suggestion_context.projected_balance_at_horizon} {item.unit}, Safety stock {item.suggestion_context.safety_stock_boxes} {item.unit}; ใช้ {item.suggestion_context.calculation_breakdown.dailyDemandBoxes} {item.unit}/วัน{item.suggestion_context.expiry_assessment.expired_qty_excluded > 0 ? ` · ไม่นับหมดอายุแล้ว ${item.suggestion_context.expiry_assessment.expired_qty_excluded} ${item.unit}` : ""}{item.suggestion_context.expiry_assessment.expiring_within_horizon_qty > 0 ? ` · FEFO: ใกล้หมดอายุ ${item.suggestion_context.expiry_assessment.expiring_within_horizon_qty} ${item.unit}` : ""}</p>}
-                        {!!item.review_reasons?.length && <p className="font-medium text-warn">ทบทวน: {item.review_reasons.join(", ")}</p>}
-                      </div>
+                      <LiffSuggestionDetails unit={item.unit} confidence={item.confidence} reviewReasons={item.review_reasons ?? []} context={item.suggestion_context} />
                     )}
-                    {item.policy_configured === false && <p className="mt-2 text-xs font-medium text-crit">ยังไม่ได้ตั้งนโยบายสั่งซื้อ — เพิ่มได้ แต่ต้องระบุเหตุผล</p>}
+                    {item.policy_configured === false && <p className="mt-2 text-xs font-medium text-crit">ยังไม่ได้ตั้งนโยบายสั่งซื้อ — เพิ่มได้ กรอกจำนวนเอง</p>}
                     {item.selected_basis === "MANUAL" && (
-                      <input value={item.override_reason ?? ""} onChange={(event) => setDraftItems((current) => current.map((row) => row.item_id === item.item_id ? { ...row, override_reason: event.target.value } : row))} placeholder={item.policy_configured === false ? "เหตุผลที่สั่ง (ยังไม่มีนโยบายสั่งซื้อ)*" : "เหตุผลที่แก้จำนวน*"} aria-label="เหตุผลที่สั่ง" className="mt-2.5 min-h-11 w-full rounded-xl border border-warn/40 bg-warn-bg px-3 text-base outline-none focus:border-ink" />
+                      <input value={item.override_reason ?? ""} onChange={(event) => setDraftItems((current) => current.map((row) => row.item_id === item.item_id ? { ...row, override_reason: event.target.value } : row))} placeholder={item.policy_configured === false ? "เหตุผลที่สั่ง (ไม่บังคับ)" : "เหตุผลที่แก้จำนวน (ไม่บังคับ)"} aria-label="เหตุผลที่สั่ง" className="mt-2.5 min-h-11 w-full rounded-xl border border-warn/40 bg-warn-bg px-3 text-base outline-none focus:border-ink" />
                     )}
                   </div>
                 ))}

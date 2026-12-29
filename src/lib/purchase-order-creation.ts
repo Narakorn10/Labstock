@@ -52,19 +52,13 @@ export function buildAuditedPurchaseOrderItem(
   calculatedAt = new Date().toISOString(),
 ): AuditedPurchaseOrderItem {
   // A reagent without an enabled order policy has no approved quantity to fall back on,
-  // so it is always a manual quantity that needs a documented reason.
+  // so it is always a manual quantity. The lab may leave the reason blank; a vendor proposal may not.
   const policyConfigured = suggestion.policy_configured !== false;
   const selectedBasis = policyConfigured ? selectPurchaseOrderBasis(item, suggestion) : "MANUAL";
   const overrideReason = item.override_reason?.trim() || null;
-  if (!policyConfigured && !overrideReason) {
+  if (origin === "VENDOR" && !policyConfigured && !overrideReason) {
     throw new PurchaseOrderCreationError(
       `${suggestion.name}: ยังไม่ได้ตั้งนโยบายสั่งซื้อ กรุณาระบุเหตุผลที่สั่ง`,
-    );
-  }
-  const requiresReviewReason = origin === "LAB" && selectedBasis === "MANUAL";
-  if (requiresReviewReason && !overrideReason) {
-    throw new PurchaseOrderCreationError(
-      `${suggestion.name}: กรุณาระบุเหตุผลเมื่อแก้จำนวนเอง`,
     );
   }
 

@@ -6,6 +6,7 @@ import { useAuth } from "@/components/auth-provider";
 import { usePopup } from "@/components/popup/popup-provider";
 import { notifyApiError } from "@/components/error-notice";
 import { fetchErrorShape, getApiErrorMessage } from "@/lib/api-errors-client";
+import { demandSourceLabels, formatExpiryDate, policyLabel, reviewWarnings, usageSummary } from "@/lib/order-suggestion-text";
 
 type PurchaseOrderStatus = "PENDING_MANAGER_REVIEW" | "PENDING_LAB_REVIEW" | "SUBMITTED" | "ACKNOWLEDGED" | "REVISION_REQUESTED" | "CONFIRMED" | "PARTIALLY_SHIPPED" | "SHIPPED" | "PARTIALLY_RECEIVED" | "RECEIVED" | "REJECTED" | "CANCELLED" | "CLOSED_SHORT";
 
@@ -90,18 +91,6 @@ const aiPriorityLabels: Record<AiReviewerResult["priority"], string> = {
   NORMAL: "ติดตามตามปกติ",
   LOW: "ความเสี่ยงต่ำ",
 };
-
-const demandSourceLabels: Record<SuggestionContext["demand_source"], string> = {
-  actual_dispense_history: "ยอดเบิกจริง",
-  approved_policy: "แผนที่แล็บอนุมัติ",
-  documented_withdrawal: "ยอดเบิกที่บันทึกไว้",
-  policy_formula: "สูตรปริมาณตรวจและ IQC",
-  weekly_target: "เป้าหมายรายสัปดาห์",
-};
-
-function formatExpiryDate(value: string) {
-  return new Date(`${value}T00:00:00`).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "numeric" });
-}
 
 interface OrderFormOptions {
   vendors: string[];
@@ -318,7 +307,7 @@ export default function PurchaseOrdersPage() {
         setAiReviews([]);
         setAiReviewNotice("");
         setSuggestionNotice(heldForReview.length
-          ? `แสดงผลคำนวณแล้ว ${data.length} รายการ; มี ${heldForReview.length} รายการที่ควรตรวจทานก่อนบันทึกใบสั่งซื้อ`
+          ? `${heldForReview.length} รายการควรตรวจก่อนบันทึก`
           : "");
       } else {
         const body = await res.json().catch(() => null);
@@ -379,11 +368,6 @@ export default function PurchaseOrdersPage() {
   };
 
   const handleSave = async () => {
-    const missingOverrideReason = items.find((item) => item.selected_basis === "MANUAL" && !item.override_reason?.trim());
-    if (missingOverrideReason) {
-      void notify({ title: "ข้อมูลไม่ครบ", description: `กรุณาระบุเหตุผลที่แก้จำนวนของ ${missingOverrideReason.item_name || missingOverrideReason.item_id}`, severity: "warning" });
-      return;
-    }
     setLoading(true);
     try {
       const res = await fetch(editingOrder ? `/api/purchase-orders/${editingOrder.id}` : "/api/purchase-orders", {
@@ -654,7 +638,7 @@ export default function PurchaseOrdersPage() {
 
       {showCreateModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg p-6 w-full max-w-4xl max-h-[90dvh] overflow-y-auto">
+          <div className="bg-white rounded-lg p-6 w-full max-w-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-bold">{editingOrder ? `แก้ไขใบสั่งน้ำยา ${editingOrder.po_number}` : "สร้างใบสั่งน้ำยา"}</h2>
               <button onClick={resetOrderForm} className="text-gray-500 hover:text-gray-700">
@@ -689,9 +673,9 @@ export default function PurchaseOrdersPage() {
               </div>
             </div>
 
-            <div className="mb-4 flex justify-between items-center">
+            <div className="mb-4 flex flex-wrap justify-between items-center gap-2">
               <h3 className="font-bold">รายการน้ำยา</h3>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {!editingOrder && (
                   <button
                     onClick={loadSuggestions}
@@ -752,8 +736,8 @@ export default function PurchaseOrdersPage() {
             )}
 
             {items.map((item, index) => (
-              <div key={index} className="flex gap-2 mb-2 items-start">
-                <div className="relative flex-1">
+              <div key={index} className="flex flex-wrap gap-2 mb-3 items-start">
+                <div className="relative min-w-0 flex-1 basis-full sm:basis-40">
                   <input
                     role="combobox"
                     aria-label={`ชื่อน้ำยา รายการที่ ${index + 1}`}
@@ -807,6 +791,27 @@ export default function PurchaseOrdersPage() {
                       )}
                     </div>
                   )}
+                </div>
+                <input
+                  type="number"
+                  placeholder="จำนวน"
+                  value={item.quantity}
+                  onChange={(e) => updateQuantity(index, Number.parseInt(e.target.value, 10) || 0)}
+                  className="border rounded p-2 w-16 text-center"
+                />
+                <input
+                  aria-label={`หน่วยของ ${item.item_name || `รายการที่ ${index + 1}`}`}
+                  placeholder="หน่วย"
+                  value={item.unit}
+                  onChange={(e) => updateItem(index, "unit", e.target.value)}
+                  className="border rounded p-2 w-16 text-center"
+                />
+                {!editingOrder && (
+                  <button onClick={() => removeItem(index)} className="text-red-500 hover:text-red-700 p-2">
+                    ✕
+                  </button>
+                )}
+                <div className="w-full">
                   {catalogByItemId.get(item.item_id) && (
                     <p className={`mt-1 text-xs font-semibold ${catalogByItemId.get(item.item_id)!.quantity <= catalogByItemId.get(item.item_id)!.minThreshold ? "text-amber-700" : "text-teal-700"}`}>
                       คงเหลือ {catalogByItemId.get(item.item_id)!.quantity} {catalogByItemId.get(item.item_id)!.unit}
@@ -818,56 +823,42 @@ export default function PurchaseOrdersPage() {
                   {item.policy_order_qty !== undefined && (
                     <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs">
                       <div className="grid grid-cols-2 gap-2">
-                        <button type="button" onClick={() => chooseQuantityBasis(index, "POLICY")} className={`rounded-md border px-2 py-2 text-left ${item.selected_basis === "POLICY" ? "border-teal-600 bg-teal-50 text-teal-900" : "border-slate-200 bg-white"}`}>
-                          <span className="block text-[10px] font-semibold text-slate-500">ค่าที่แล็บอนุมัติ</span>
+                        <button type="button" onClick={() => chooseQuantityBasis(index, "POLICY")} className={`rounded-md border px-2 py-2 text-center ${item.selected_basis === "POLICY" ? "border-teal-600 bg-teal-50 text-teal-900" : "border-slate-200 bg-white"}`}>
+                          <span className="block text-[10px] font-semibold text-slate-500">{policyLabel(item.review_reasons ?? [])}</span>
                           <span className="font-bold">{item.policy_order_qty} {item.unit}</span>
                         </button>
-                        <button type="button" onClick={() => chooseQuantityBasis(index, "DYNAMIC")} disabled={!item.dynamic_order_qty} className={`rounded-md border px-2 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${item.selected_basis === "DYNAMIC" ? "border-blue-600 bg-blue-50 text-blue-900" : "border-slate-200 bg-white"}`}>
-                          <span className="block text-[10px] font-semibold text-slate-500">ค่าคำนวณสด</span>
+                        <button type="button" onClick={() => chooseQuantityBasis(index, "DYNAMIC")} disabled={!item.dynamic_order_qty} className={`rounded-md border px-2 py-2 text-center disabled:cursor-not-allowed disabled:opacity-50 ${item.selected_basis === "DYNAMIC" ? "border-blue-600 bg-blue-50 text-blue-900" : "border-slate-200 bg-white"}`}>
+                          <span className="block text-[10px] font-semibold text-slate-500">ตามการใช้จริง</span>
                           <span className="font-bold">{item.dynamic_order_qty} {item.unit}</span>
                         </button>
                       </div>
-                      <p className="mt-2 text-slate-600">ความเชื่อมั่น: {item.confidence === "high" ? "สูง" : item.confidence === "low" ? "ต่ำ" : "ยังไม่มีข้อมูล"}</p>
                       {item.suggestion_context && (
-                        <div className="mt-2 rounded-md border border-teal-200 bg-teal-50 p-2 text-teal-950">
-                          <p className="font-bold">เหตุผลที่ระบบแนะนำ</p>
-                          <p>คำนวณตามรอบสั่ง {item.suggestion_context.horizon_days} วัน; ระยะรอของ {item.suggestion_context.lead_time_days} วัน แล้วคาดว่าเหลือ {item.suggestion_context.projected_balance_at_horizon} {item.unit}; Safety stock {item.suggestion_context.safety_stock_boxes} {item.unit}</p>
-                          <p>ใช้อัตรา {item.suggestion_context.daily_demand_boxes} {item.unit}/วัน จาก{demandSourceLabels[item.suggestion_context.demand_source]}</p>
+                        <>
+                          <p className="mt-2 text-slate-800">{usageSummary(item.suggestion_context, item.unit)}</p>
                           {item.suggestion_context.expiry_assessment.expired_qty_excluded > 0 && <p className="mt-1 font-semibold text-amber-800">ไม่นับสต็อกหมดอายุแล้ว {item.suggestion_context.expiry_assessment.expired_qty_excluded} {item.unit}</p>}
-                          {item.suggestion_context.expiry_assessment.expiring_within_horizon_qty > 0 && <p className="mt-1 font-semibold text-amber-800">ประเมิน FEFO: มี {item.suggestion_context.expiry_assessment.expiring_within_horizon_qty} {item.unit} ที่หมดอายุภายในช่วงคำนวณ{item.suggestion_context.expiry_assessment.nearest_expiry_date ? ` (ใกล้สุด ${formatExpiryDate(item.suggestion_context.expiry_assessment.nearest_expiry_date)})` : ""}</p>}
-                        </div>
+                          {item.suggestion_context.expiry_assessment.expiring_within_horizon_qty > 0 && <p className="mt-1 font-semibold text-amber-800">จะหมดอายุในรอบนี้ {item.suggestion_context.expiry_assessment.expiring_within_horizon_qty} {item.unit}{item.suggestion_context.expiry_assessment.nearest_expiry_date ? ` (ใกล้สุด ${formatExpiryDate(item.suggestion_context.expiry_assessment.nearest_expiry_date)})` : ""}</p>}
+                        </>
                       )}
-                      {!!item.review_reasons?.length && <p className="mt-1 font-semibold text-amber-800">ทบทวนจำนวน: {item.review_reasons.join(", ")}</p>}
+                      {reviewWarnings(item.review_reasons ?? []).length > 0 && <p className="mt-1 font-semibold text-amber-800">{reviewWarnings(item.review_reasons ?? []).join(" · ")}</p>}
+                      {item.suggestion_context && (
+                        <details className="mt-1 text-slate-600">
+                          <summary className="cursor-pointer py-1 font-semibold">ที่มาของตัวเลข</summary>
+                          <p>ใช้ {item.suggestion_context.daily_demand_boxes} {item.unit}/วัน จาก{demandSourceLabels[item.suggestion_context.demand_source]}</p>
+                          <p>รอบสั่ง {item.suggestion_context.horizon_days} วัน · รอของ {item.suggestion_context.lead_time_days} วัน · Safety stock {item.suggestion_context.safety_stock_boxes} {item.unit}</p>
+                          <p>ความเชื่อมั่น: {item.confidence === "high" ? "สูง" : item.confidence === "low" ? "ต่ำ" : "ยังไม่มีข้อมูล"}</p>
+                          {item.review_reasons?.includes("FUTURE_DISPENSE_LOGS_EXCLUDED") && <p>ไม่นับรายการเบิกที่ลงวันที่ในอนาคต</p>}
+                        </details>
+                      )}
                     </div>
                   )}
                 </div>
-                <input
-                  type="number"
-                  placeholder="จำนวน"
-                  value={item.quantity}
-                  onChange={(e) => updateQuantity(index, Number.parseInt(e.target.value, 10) || 0)}
-                  className="border rounded p-2 w-24"
-                />
-                <input
-                  aria-label={`หน่วยของ ${item.item_name || `รายการที่ ${index + 1}`}`}
-                  placeholder="หน่วย"
-                  value={item.unit}
-                  onChange={(e) => updateItem(index, "unit", e.target.value)}
-                  className="border rounded p-2 w-24"
-                />
-                {!editingOrder && (
-                  <button onClick={() => removeItem(index)} className="text-red-500 hover:text-red-700 p-2">
-                    ✕
-                  </button>
-                )}
                 {item.selected_basis === "MANUAL" && (
                   <input
                     aria-label={`เหตุผลที่แก้จำนวน ${item.item_name || index + 1}`}
-                    placeholder="เหตุผลที่แก้จำนวน*"
+                    placeholder="เหตุผล (ไม่บังคับ)"
                     value={item.override_reason ?? ""}
                     onChange={(event) => updateItem(index, "override_reason", event.target.value)}
-                    className="w-48 rounded border border-amber-300 bg-amber-50 p-2 text-sm"
-                    required
+                    className="order-last w-full rounded border border-gray-300 p-2 text-sm sm:max-w-sm"
                   />
                 )}
               </div>

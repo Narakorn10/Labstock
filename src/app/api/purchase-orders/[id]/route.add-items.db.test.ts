@@ -161,9 +161,6 @@ describe("adding lines to an order waiting for manager review", () => {
 
   it("needs a reason for a manual quantity, and rejects an empty list, repeated lines, bad quantities", async () => {
     const before = await snapshot();
-    // 777 can never equal a suggested quantity, so it is a manual quantity and needs a documented reason
-    expect((await add([line("LAB-000001", 777, null)])).status).toBe(400);
-    expect((await add([line("LAB-000001", 777, "   ")])).status).toBe(400);
     expect((await add([])).status).toBe(400);
     expect((await add("nope")).status).toBe(400);
     expect((await add([line("LAB-000001"), line("LAB-000001")])).status).toBe(400);
