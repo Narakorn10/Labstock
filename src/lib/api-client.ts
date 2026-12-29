@@ -2,6 +2,7 @@ import axios from 'axios';
 import type { AppEventsResponse } from '@/lib/app-events-types';
 import type { CentralCountState, CentralEntry, SaveResult } from '@/lib/central-count-store';
 import type { ConfirmResult } from '@/lib/count-work-orders';
+import type { FoundLot, FoundLotResult } from '@/lib/found-lot';
 import type { ItemUsageDetail } from '@/lib/reagent-item-usage';
 import type { NewLotNotice } from '@/lib/new-lot-notice';
 import type { WorkTiming } from '@/lib/work-timing';
@@ -399,6 +400,8 @@ export const apiClient = {
 
   getCentralCountState: async () => (await instance.get<CentralCountState>('/api/central-counts')).data,
   saveCentralCounts: async (entries: CentralEntry[]) => (await instance.post<SaveResult[]>('/api/central-counts', { entries })).data,
+  /** A lot found on the shelf while dispensing, not in the system yet. */
+  saveFoundLot: async (input: FoundLot) => (await instance.post<FoundLotResult>('/api/central-counts/found-lot', input)).data,
   listCountWorkOrders: async () => (await instance.get<CountWorkOrderSummary[]>('/api/count-work-orders')).data,
   /** Reagents counted for a refill in the last 60 days; the rest are dispensed during work. */
   listRecentlyCountedItems: async () => (await instance.get<string[]>('/api/count-work-orders/recent-items')).data,

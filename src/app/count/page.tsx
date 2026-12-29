@@ -22,12 +22,14 @@ import CountRefillResult, { problemsFromError, problemsFromFailures, type Refill
 import { ErrorNotice } from "@/components/error-notice";
 import CountFilterDialog, { type FilterSection } from "@/components/count-filter-dialog";
 import CountEntryControl from "@/components/count-entry-control";
+import FoundLotForm from "@/components/found-lot-form";
 import RefillLotPicker from "@/components/refill-lot-picker";
+import ShortRefillAmount from "@/components/short-refill-amount";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { groupBy, inGroup, keepAvailable, machineGroups, nextPendingId, splitByUse, typeGroups } from "@/lib/count-entry";
 import { countOrderState } from "@/lib/count-order-state";
 import { countStorageKey, parseDrafts, splitByDay, type CountDraft } from "@/lib/count-local-state";
-import { checkRows, defaultRows, expiredQty, usableQty, type LotRow } from "@/lib/refill-allocation";
+import { checkRows, defaultRows, expiredQty, rowsStartingWith, takeable, usableQty, type LotRow, type RefillLot } from "@/lib/refill-allocation";
 import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
 import { countRunCleared, countRunFinished, countRunOpened, countRunTiming, countRunTouched } from "@/lib/work-timing";
 import { apiClient, type CountWorkOrderSummary, type Reagent } from "@/lib/api-client";
@@ -47,6 +49,8 @@ interface RefillPreviewItem {
   /** Lots to take: FEFO until the user picks the lot that was really taken */
   rows: LotRow[];
   usable: number;
+  /** Amount to dispense now: all that is needed, or less when the stock is short (0 = leave it waiting) */
+  take: number;
   expired: number;
   status: "complete" | "partial" | "none";
   /** false: counted on an earlier day and not confirmed by the user yet, so it is not dispensed */
@@ -77,18 +81,27 @@ const NO_JOB = "ไม่ระบุงาน";
 
 const isCounted = (item: CountItem) => item.actual !== "" || Boolean(item.refilled);
 
+/** What the lots allow for an item; foundId is a lot the user just added and really took. */
+const stockState = (lots: RefillLot[], needed: number, today: string, foundId: number | null = null) => {
+  const usable = usableQty(lots, today);
+  const take = takeable(lots, needed, today);
+  return {
+    usable, take,
+    expired: expiredQty(lots, today),
+    rows: foundId === null ? defaultRows(lots, take, today) : rowsStartingWith(foundId, lots, take, today),
+    status: usable >= needed ? "complete" as const : usable > 0 ? "partial" as const : "none" as const,
+  };
+};
+
 const buildRefillPreview = (items: CountItem[], today: string): RefillPreview => ({
   today,
   items: items.map((item) => {
     const actual = item.actual === "" ? 0 : item.actual;
     const needed = Math.max(item.weeklyTarget - actual, 0);
-    const usable = usableQty(item.lots, today);
     const countedOn = item.countedOn ?? today;
     return {
-      item, actual, needed, usable, countedOn,
-      expired: expiredQty(item.lots, today),
-      rows: defaultRows(item.lots, needed, today),
-      status: usable >= needed ? "complete" : usable > 0 ? "partial" : "none",
+      item, actual, needed, countedOn,
+      ...stockState(item.lots, needed, today),
       included: countedOn === today,
     };
   }),
@@ -282,6 +295,12 @@ export default function CountPage() {
   const updatePreviewItem = (itemId: string, change: Partial<RefillPreviewItem>) =>
     setPreview((current) => current && { ...current, items: current.items.map((entry) => entry.item.itemId === itemId ? { ...entry, ...change } : entry) });
 
+  const applyLots = (entry: RefillPreviewItem, lots: RefillLot[], foundId: number | null) => {
+    const itemLots = lots.map((lot) => ({ ...lot, expDate: lot.expDate ?? "", receivedOn: lot.receivedOn ?? "" }));
+    setReagents((items) => items.map((item) => item.itemId === entry.item.itemId ? { ...item, lots: itemLots } : item));
+    updatePreviewItem(entry.item.itemId, { item: { ...entry.item, lots: itemLots }, ...stockState(itemLots, entry.needed, bangkokToday(), foundId) });
+  };
+
   const recount = (item: CountItem) => {
     setPreview(null);
     setCount(item.itemId, "");
@@ -290,7 +309,7 @@ export default function CountPage() {
     window.setTimeout(() => focusCount(item.itemId), 100);
   };
 
-  // Items whose lots fully cover the refill are dispensed; short items are saved to the work order and reported
+  // Items with something to take are dispensed (short ones with what there is); the rest stay in the work order and are reported
   // in the result popup with what to do next. Each job type is handled on its own so one failure does not stop the rest.
   const handleConfirmRefill = async () => {
     const included = preview?.items.filter((entry) => entry.included) ?? [];
@@ -322,7 +341,7 @@ export default function CountPage() {
           const problem = { itemId: entry.item.itemId, name: entry.item.name, requiredQty: entry.needed, available: entry.usable };
           const refilled = alreadyRefilled.get(entry.item.itemId.toLowerCase());
           if (refilled) outcome.problems.push({ ...problem, kind: "ALREADY_REFILLED", refilledAt: refilled.refilledAt, refilledOrderId: refilled.workOrderId });
-          else if (entry.status === "complete") complete.push(entry);
+          else if (entry.take > 0) complete.push(entry);
           else outcome.problems.push({ ...problem, kind: entry.status === "partial" ? "PARTIAL_STOCK" : "NO_STOCK" });
         });
         if (!complete.length || workOrder.id === null) continue;
@@ -404,8 +423,8 @@ export default function CountPage() {
     <CountEntryControl itemId={item.itemId} name={item.name} unit={item.unit} target={item.weeklyTarget || 0} actual={item.actual} disabled={openingPreview || submitting} onChange={(actual) => setCount(item.itemId, actual)} onEnter={() => focusNext(item.itemId)} />
   );
 
-  const previewReady = preview?.items.filter((entry) => entry.included && entry.status === "complete") ?? [];
-  const previewWrong = previewReady.filter((entry) => checkRows(entry.rows, entry.item.lots, entry.needed, preview!.today)).length;
+  const previewReady = preview?.items.filter((entry) => entry.included && entry.take > 0) ?? [];
+  const previewWrong = previewReady.filter((entry) => checkRows(entry.rows, entry.item.lots, entry.take, preview!.today)).length;
   const previewIncluded = preview?.items.filter((entry) => entry.included).length ?? 0;
   const previewShort = previewIncluded - previewReady.length;
 
@@ -418,9 +437,11 @@ export default function CountPage() {
         </div>
         {entry.status === "complete"
           ? <p className="shrink-0 rounded-xl bg-blue-50 px-3 py-2 text-sm font-black text-blue-800">ต้องเติม {entry.needed} {entry.item.unit}</p>
-          : <p className="shrink-0 rounded-xl bg-amber-50 px-3 py-2 text-sm font-black text-amber-800">{entry.status === "partial" ? `มี ${entry.usable} จาก ${entry.needed}` : "ไม่มีของในคลัง"} · ค้างไว้</p>}
+          : <p className="shrink-0 rounded-xl bg-amber-50 px-3 py-2 text-sm font-black text-amber-800">{entry.status === "partial" ? `มี ${entry.usable} จาก ${entry.needed}` : "ไม่มีของในคลัง"}{entry.take > 0 ? "" : " · ค้างไว้"}</p>}
       </div>
-      {entry.included && entry.status === "complete" && <RefillLotPicker itemName={entry.item.name} unit={entry.item.unit} lots={entry.item.lots} needed={entry.needed} rows={entry.rows} today={preview!.today} disabled={submitting} onChange={(rows) => updatePreviewItem(entry.item.itemId, { rows })} />}
+      {entry.included && entry.usable >= 1 && entry.status === "partial" && <ShortRefillAmount itemName={entry.item.name} unit={entry.item.unit} needed={entry.needed} max={takeable(entry.item.lots, entry.needed, preview!.today)} take={entry.take} disabled={submitting} onChange={(take) => updatePreviewItem(entry.item.itemId, { take, rows: defaultRows(entry.item.lots, take, preview!.today) })} />}
+      {entry.included && entry.take > 0 && <RefillLotPicker itemName={entry.item.name} unit={entry.item.unit} lots={entry.item.lots} needed={entry.take} rows={entry.rows} today={preview!.today} disabled={submitting} onChange={(rows) => updatePreviewItem(entry.item.itemId, { rows })} />}
+      {entry.included && <FoundLotForm itemId={entry.item.itemId} itemName={entry.item.name} unit={entry.item.unit} lots={entry.item.lots} disabled={submitting} onLots={(lots, foundId) => applyLots(entry, lots, foundId)} />}
       {entry.expired > 0 && <p className="mt-2 text-xs font-medium text-warn">มี Lot หมดอายุ {entry.expired} {entry.item.unit} ไม่นำมาเบิก</p>}
       {!entry.included && <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" onClick={() => recount(entry.item)} disabled={submitting} className="min-h-11 rounded-[10px] bg-ink px-4 text-sm font-medium text-white">นับใหม่</button>
@@ -549,7 +570,7 @@ export default function CountPage() {
       <CountFilterDialog isOpen={filterOpen} onClose={() => setFilterOpen(false)} sections={filterSections} resultCount={filteredItems.length} onClear={clearFilters} />
       <Modal isOpen={Boolean(preview)} onClose={() => !submitting && setPreview(null)} title="สรุปรายการก่อนยืนยันเบิก" maxWidth="max-w-4xl">
         {preview && <div className="space-y-5">
-          {previewShort > 0 && <div className="flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-800"><AlertTriangle size={20} className="shrink-0" /><p className="text-sm font-bold">สต็อกคลังกลางไม่พอ {previewShort} รายการ ระบบจะเบิกเฉพาะรายการที่ครบ รายการที่ไม่ครบจะค้างไว้ในใบงานให้เบิกภายในสัปดาห์นี้ (หลังจากนั้นต้องนับใหม่)</p></div>}
+          {previewShort > 0 && <div className="flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-800"><AlertTriangle size={20} className="shrink-0" /><p className="text-sm font-bold">ยังเบิกไม่ได้ {previewShort} รายการ จะค้างไว้ในใบงานให้เบิกภายในสัปดาห์นี้ (หลังจากนั้นต้องนับใหม่)</p></div>}
           <div className="max-h-[56vh] space-y-3 overflow-y-auto">
             {preview.items.some((entry) => entry.included) && <p className="text-sm text-gray-600">ระบบเลือก Lot ที่หมดอายุก่อนให้ ถ้าหยิบ Lot อื่นให้เปลี่ยนให้ตรงกับที่หยิบจริง</p>}
             {preview.items.filter((entry) => entry.included).map(renderPreviewItem)}
@@ -559,7 +580,7 @@ export default function CountPage() {
           {previewWrong > 0 && <p role="alert" className="text-sm font-bold text-crit">แก้ Lot อีก {previewWrong} รายการก่อนยืนยัน</p>}
           <div className="flex flex-col gap-3 pt-2 sm:flex-row">
             <button onClick={() => setPreview(null)} disabled={submitting} className="rounded-2xl border border-gray-200 px-6 py-4 text-sm font-black text-gray-600 disabled:opacity-50">ยกเลิก</button>
-            <button onClick={handleConfirmRefill} disabled={submitting || previewWrong > 0 || previewIncluded === 0} className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gray-900 px-6 py-4 text-sm font-black text-white disabled:opacity-50">{submitting ? <Loader2 className="animate-spin" size={18} /> : <CheckCircle size={18} />}{previewReady.length ? `ยืนยันเบิก ${previewReady.length} รายการที่ครบ` : "บันทึกรายการค้างไว้ในใบงาน"}</button>
+            <button onClick={handleConfirmRefill} disabled={submitting || previewWrong > 0 || previewIncluded === 0} className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gray-900 px-6 py-4 text-sm font-black text-white disabled:opacity-50">{submitting ? <Loader2 className="animate-spin" size={18} /> : <CheckCircle size={18} />}{previewReady.length ? `ยืนยันเบิก ${previewReady.length} รายการ` : "บันทึกรายการค้างไว้ในใบงาน"}</button>
           </div>
         </div>}
       </Modal>
