@@ -79,6 +79,12 @@ describe("getReagentItemUsage with a department scope", () => {
     expect(text).not.toContain(DAY_A);
   });
 
+  it("does not count a dispense dated in the future as usage of the last 90 days", async () => {
+    await sql.db.exec(`INSERT INTO logs (timestamp, item_id, lot_no, action, quantity, username, department_id)
+      VALUES (NOW() + INTERVAL '30 days', '${ITEM}', 'LB1', '${DISPENSE}', 40, 'bob', ${DEPT_B})`);
+    expect((await usage(ONE_B))!.reorder.dispensedLast90Days).toBe(5);
+  });
+
   it("answers null for a department A user asking for a department B item, like an unknown id", async () => {
     expect(await usage(ONE_A)).toBeNull();
     expect(await usage(ONE_A, "NOPE-000000")).toBeNull();

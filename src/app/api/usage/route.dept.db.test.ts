@@ -229,10 +229,13 @@ describe("GET /api/usage", () => {
     as("admin1", "Admin", DEPT_A);
     await db.db.exec(`
       INSERT INTO logs (timestamp, item_id, name, lot_no, action, quantity, username, department_id) VALUES
-        (NOW() + INTERVAL '30 days', 'A-000002', 'Dept A extra item', 'LA1', '${DISPENSE}', 50, 'usage-future-test', ${DEPT_A});
+        (NOW() + INTERVAL '30 days', 'A-000002', 'Dept A extra item', 'LA1', '${DISPENSE}', 50, 'usage-future-test', ${DEPT_A}),
+        (NOW() + INTERVAL '30 days', 'LAB-000001', 'Reagent 1', 'LA2', '${DISPENSE}', 1, 'usage-future-test', ${DEPT_A});
     `);
     const body = await bodyOf(await usage());
     expect(body.summary.find((row: { itemId: string }) => row.itemId === "A-000002")).toMatchObject({ dispensed: 3, usage: 3 });
+    expect(body.insights.find((row: { itemId: string }) => row.itemId === "A-000002").dispensedLast90Days).toBe(3);
+    expect(ids(body.slowMoving)).toEqual(["LAB-000001"]); // a future dispense is not a recent movement
     const today = bangkokToday();
     expect(body.range).toEqual({ startDate: "2020-01-01", endDate: today, days: Math.floor((Date.parse(`${today}T00:00:00Z`) - Date.parse("2020-01-01T00:00:00Z")) / 86_400_000) + 1 });
     expect(body.dailyStats.every((day: { date: string }) => day.date <= today)).toBe(true);
