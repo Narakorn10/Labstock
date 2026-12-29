@@ -102,7 +102,7 @@ export async function getReagentItemUsage(itemId: string, startDate: string, end
         SELECT COALESCE(SUM(l.quantity), 0) FROM logs l
         WHERE l.item_id = m.item_id
           AND l.action = ${DISPENSE_ACTION}
-          AND l.timestamp >= CURRENT_DATE - INTERVAL '90 days'${andDept(scope, "l")}
+          AND l.timestamp >= CURRENT_DATE - INTERVAL '90 days' AND l.timestamp <= NOW()${andDept(scope, "l")}
       ) AS "dispensedLast90Days"
     FROM master_data m
     WHERE m.item_id = ${itemId}${andDept(scope, "m")}
