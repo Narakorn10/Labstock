@@ -45,9 +45,13 @@ export async function listCountWorkOrders(user: AuthenticatedUser, scope: Depart
     SELECT w.id, w.owner_username AS "ownerUsername", w.job_type AS "jobType", w.status,
            w.created_at AS "createdAt", w.updated_at AS "updatedAt", w.confirmed_at AS "confirmedAt",
            (w.status = 'OPEN' AND w.updated_at < ${WEEK_START}) AS expired,
-           COUNT(i.id)::int AS "itemCount"
+           COUNT(i.id)::int AS "itemCount",
+           COUNT(i.id) FILTER (WHERE d.dispensed)::int AS "dispensedCount",
+           -- Dispensing sets required_qty to 0, so dispensed items are added back here.
+           COUNT(i.id) FILTER (WHERE d.dispensed OR i.required_qty > 0)::int AS "neededCount"
     FROM count_work_orders w
     LEFT JOIN count_work_order_items i ON i.work_order_id = w.id
+    LEFT JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM count_work_order_allocations a WHERE a.work_order_item_id = i.id) AS dispensed) d ON TRUE
     WHERE (${isReviewer} OR LOWER(w.owner_username) = LOWER(${user.username}))${andDept(scope, "w")}
     GROUP BY w.id
     ORDER BY CASE w.status WHEN 'OPEN' THEN 0 ELSE 1 END, w.updated_at DESC
@@ -226,7 +230,8 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
   const dept = deptInsert(scope);
   const normalized = normalizeAllocations(allocations);
   const payload = JSON.stringify(normalized);
-  // Each requested item is checked on its own: items whose lots fully cover the required quantity are dispensed,
+  // Each requested item is checked on its own: items whose lots fully cover the required quantity are dispensed
+  // (less is accepted only when the usable stock is short; the item is then finished and the shortage is not kept),
   // the rest are reported with a reason and stay in the open order. A dispensed item is zeroed so a replay cannot
   // dispense it twice. Deactivated reagents are never dispensed and do not hold the order open.
   // The advisory lock (released at commit) makes two confirms of the same department wait for each other, so the
@@ -246,7 +251,7 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
       FROM count_work_order_items i JOIN locked_order o ON o.id = i.work_order_id WHERE i.required_qty > 0
         AND NOT EXISTS (SELECT 1 FROM master_data m WHERE LOWER(m.item_id) = LOWER(i.item_id) AND m.is_active = FALSE)
     ), locked_inventory AS (
-      SELECT inv.id, inv.item_id, inv.lot_no, inv.quantity FROM inventory inv WHERE inv.id IN (SELECT inventory_id FROM requested)${andDeptWrite(scope, "inv")} FOR UPDATE
+      SELECT inv.id, inv.item_id, inv.lot_no, inv.quantity, inv.exp_date FROM inventory inv WHERE inv.id IN (SELECT inventory_id FROM requested)${andDeptWrite(scope, "inv")} FOR UPDATE
     ), item_checks AS (
       SELECT t.item_key, COALESCE(p.item_id, m.item_id, t.raw_item_id) AS item_id, COALESCE(p.name, m.name) AS name,
         p.work_item_id, p.required_qty, t.qty AS requested_qty, rf.refilled_at, rf.refilled_order_id,
@@ -256,14 +261,21 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
           WHEN m.is_active = FALSE THEN 'INACTIVE'
           WHEN p.item_key IS NULL THEN 'NOT_PENDING'
           WHEN rf.refilled_at IS NOT NULL THEN 'ALREADY_REFILLED'
-          WHEN t.qty <> p.required_qty THEN 'QTY_MISMATCH'
+          WHEN t.qty > p.required_qty OR (t.qty < p.required_qty AND st.usable >= p.required_qty) THEN 'QTY_MISMATCH'
           WHEN EXISTS (SELECT 1 FROM requested r LEFT JOIN locked_inventory li ON li.id = r.inventory_id AND LOWER(li.item_id) = r.item_key
             WHERE r.item_key = t.item_key AND li.id IS NULL) THEN 'LOT_INVALID'
+          WHEN EXISTS (SELECT 1 FROM requested r JOIN locked_inventory li ON li.id = r.inventory_id
+            WHERE r.item_key = t.item_key AND li.exp_date < (NOW() AT TIME ZONE 'Asia/Bangkok')::date) THEN 'LOT_EXPIRED'
           WHEN EXISTS (SELECT 1 FROM requested r JOIN locked_inventory li ON li.id = r.inventory_id
             WHERE r.item_key = t.item_key AND li.quantity < r.qty) THEN 'INSUFFICIENT'
         END AS reason
       FROM requested_totals t
       LEFT JOIN pending p ON p.item_key = t.item_key
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(s.quantity), 0) AS usable FROM inventory s
+        WHERE LOWER(s.item_id) = t.item_key AND s.quantity > 0
+          AND (s.exp_date IS NULL OR s.exp_date >= (NOW() AT TIME ZONE 'Asia/Bangkok')::date)${andDeptWrite(scope, "s")}
+      ) st ON TRUE
       -- Same reagent, same job type and department, refilled from ANOTHER count order since Monday: never refill it twice.
       LEFT JOIN LATERAL (
         SELECT a.created_at AS refilled_at, w2.id AS refilled_order_id
@@ -307,6 +319,7 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
       SELECT ${id}, CASE WHEN EXISTS (SELECT 1 FROM closed) THEN 'CONFIRMED' ELSE 'PARTIAL_CONFIRMED' END, ${user.username},
         jsonb_build_object('allocationCount', (SELECT COUNT(*) FROM allocations_saved), 'remainingItems', (SELECT COUNT(*) FROM remaining),
           'dispensedItems', (SELECT COALESCE(jsonb_agg(item_id), '[]'::jsonb) FROM ok_items),
+          'shortItems', (SELECT COALESCE(jsonb_agg(jsonb_build_object('itemId', item_id, 'requiredQty', required_qty, 'dispensedQty', requested_qty)), '[]'::jsonb) FROM ok_items WHERE requested_qty < required_qty),
           'failedItems', (SELECT COALESCE(jsonb_agg(jsonb_build_object('itemId', item_id, 'reason', reason)), '[]'::jsonb) FROM item_checks WHERE reason IS NOT NULL))
       WHERE EXISTS (SELECT 1 FROM ok_items) OR EXISTS (SELECT 1 FROM closed)
     )

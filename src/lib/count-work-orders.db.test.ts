@@ -205,6 +205,70 @@ const makeLastWeek = (orderId: number) => sql.db.exec(`
     WHERE work_order_item_id IN (SELECT id FROM count_work_order_items WHERE work_order_id = ${orderId});
 `);
 
+describe("dispensing what there is when the stock is short (real Postgres)", () => {
+  let id: number;
+  // R1 needs 6: 2 usable boxes and 50 expired ones.
+  beforeEach(async () => {
+    id = (await seedOrder()).id;
+    await sql.db.exec("UPDATE inventory SET quantity = 2 WHERE item_id = 'R1'; INSERT INTO inventory (item_id, lot_no, quantity, exp_date) VALUES ('R1','OLD',50,'2020-01-01')");
+  });
+
+  it("finishes the item with less, records the shortage and never dispenses it again this week", async () => {
+    const result = await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 2), alloc("R2", 2, 4), alloc("R3", 3, 3)], audit, legacy);
+    expect(result.status).toBe("CONFIRMED");
+    expect(result.dispensed.find((item) => item.itemId === "R1")!.qty).toBe(2);
+    expect(await stock()).toBe("R1=0,R2=96,R3=97,R1=50");
+    const after = (await sql.db.query<{ after_data: { shortItems: unknown } }>("SELECT after_data FROM count_work_order_audit WHERE action = 'CONFIRMED'")).rows[0].after_data;
+    expect(after.shortItems).toEqual([{ itemId: "R1", requiredQty: 6, dispensedQty: 2 }]);
+    expect((await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 7), legacy)).alreadyDispensed.sort()).toEqual(["R1", "R2", "R3"]);
+  });
+
+  it("refuses less when the stock covers it, and more than needed always", async () => {
+    const less = failure(await confirmCountWorkOrder(owner, id, [alloc("R2", 2, 3)], audit, legacy).catch((e) => e));
+    expect(reasons(less.failed)).toBe("R2:QTY_MISMATCH");
+    const more = failure(await confirmCountWorkOrder(owner, id, [alloc("R2", 2, 5)], audit, legacy).catch((e) => e));
+    expect(reasons(more.failed)).toBe("R2:QTY_MISMATCH");
+    expect(await logCount()).toBe(0);
+  });
+
+  it("refuses an expired lot, for a short amount and for the full one", async () => {
+    for (const qty of [3, 6]) {
+      const error = failure(await confirmCountWorkOrder(owner, id, [alloc("R1", 4, qty)], audit, legacy).catch((e) => e));
+      expect(reasons(error.failed)).toBe("R1:LOT_EXPIRED");
+    }
+    expect(await stock()).toBe("R1=2,R2=100,R3=100,R1=50");
+  });
+
+  it("refuses more than the lot has", async () => {
+    const error = failure(await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 3)], audit, legacy).catch((e) => e));
+    expect(reasons(error.failed)).toBe("R1:INSUFFICIENT");
+  });
+});
+
+describe("listCountWorkOrders dispensed counts (real Postgres)", () => {
+  let id: number;
+  beforeEach(async () => { id = (await seedOrder()).id; });
+  const counted = async () => {
+    const { itemCount, dispensedCount, neededCount, status: state } = (await listCountWorkOrders(owner, legacy))[0];
+    return { itemCount, dispensedCount, neededCount, state };
+  };
+
+  it("counts an item taken from two lots once and leaves out items that needed nothing", async () => {
+    await sql.db.exec("INSERT INTO inventory (item_id, lot_no, quantity) VALUES ('R1','L1B',100)");
+    await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 10), legacy);
+    await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 2), alloc("R1", 4, 4)], audit, legacy);
+    expect(await counted()).toEqual({ itemCount: 3, dispensedCount: 1, neededCount: 2, state: "OPEN" });
+
+    await cancelCountWorkOrder(owner, id, legacy);
+    expect(await counted()).toEqual({ itemCount: 3, dispensedCount: 1, neededCount: 2, state: "CANCELLED" });
+  });
+
+  it("reports 0 dispensed for an order cancelled before any refill", async () => {
+    await cancelCountWorkOrder(owner, id, legacy);
+    expect(await counted()).toEqual({ itemCount: 3, dispensedCount: 0, neededCount: 3, state: "CANCELLED" });
+  });
+});
+
 describe("count work orders restart every week", () => {
   let id: number;
   beforeEach(async () => { id = (await seedOrder()).id; });

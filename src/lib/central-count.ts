@@ -47,7 +47,7 @@ export function defaultChanges(lots: RefillLot[], counted: number, reason: Centr
 // The year range catches a Buddhist-era year typed into the date.
 const isRealDate = (value: string) => /^20\d\d-\d\d-\d\d$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
-function badNewLots(newLots: NewLot[]) {
+export function badNewLots(newLots: NewLot[]) {
   if (newLots.length > 20) return true;
   const names = new Set<string>();
   for (const lot of newLots) {

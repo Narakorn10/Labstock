@@ -41,6 +41,17 @@ export function defaultRows(lots: RefillLot[], needed: number, today: string): L
   return rows;
 }
 
+/** How much can be dispensed now: all that is needed, or the whole boxes there are. */
+export const takeable = (lots: RefillLot[], needed: number, today: string) => Math.min(needed, Math.floor(usableQty(lots, today)));
+
+/** Rows that start with the lot the user really took; FEFO covers the rest. */
+export function rowsStartingWith(first: number, lots: RefillLot[], needed: number, today: string): LotRow[] {
+  const lot = lots.find((entry) => entry.inventoryId === first);
+  if (!lot || isExpired(lot, today) || needed <= 0) return defaultRows(lots, needed, today);
+  const qty = Math.min(needed, Number(lot.qty));
+  return [{ inventoryId: first, qty }, ...defaultRows(lots.filter((entry) => entry !== lot), needed - qty, today)];
+}
+
 export function checkRows(rows: LotRow[], lots: RefillLot[], needed: number, today: string): RowsProblem | null {
   if (rows.some((row) => !Number.isInteger(row.qty) || row.qty < 1)) return "BAD_QTY";
   if (new Set(rows.map((row) => row.inventoryId)).size !== rows.length) return "DUPLICATE_LOT";

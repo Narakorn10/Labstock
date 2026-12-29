@@ -2,7 +2,7 @@
 // api-response.ts needs CountConfirmError, and count-work-orders.ts reaches api-response.ts through scoped-db.ts,
 // so keeping the class in count-work-orders.ts would create an import cycle.
 
-export type ConfirmFailureReason = "INACTIVE" | "NOT_PENDING" | "QTY_MISMATCH" | "LOT_INVALID" | "INSUFFICIENT" | "ALREADY_REFILLED";
+export type ConfirmFailureReason = "INACTIVE" | "NOT_PENDING" | "QTY_MISMATCH" | "LOT_INVALID" | "LOT_EXPIRED" | "INSUFFICIENT" | "ALREADY_REFILLED";
 export type ConfirmFailure = { itemId: string; name: string | null; reason: ConfirmFailureReason; requiredQty: number | null; requestedQty: number; available: number;
   /** ALREADY_REFILLED only: when, and from which count order, the same reagent was refilled this week */
   refilledAt?: string | null; refilledOrderId?: number | null };
