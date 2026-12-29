@@ -231,6 +231,14 @@ describe("dispensing what there is when the stock is short (real Postgres)", () 
     expect(await logCount()).toBe(0);
   });
 
+  it("refuses an expired lot, for a short amount and for the full one", async () => {
+    for (const qty of [3, 6]) {
+      const error = failure(await confirmCountWorkOrder(owner, id, [alloc("R1", 4, qty)], audit, legacy).catch((e) => e));
+      expect(reasons(error.failed)).toBe("R1:LOT_EXPIRED");
+    }
+    expect(await stock()).toBe("R1=2,R2=100,R3=100,R1=50");
+  });
+
   it("refuses more than the lot has", async () => {
     const error = failure(await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 3)], audit, legacy).catch((e) => e));
     expect(reasons(error.failed)).toBe("R1:INSUFFICIENT");

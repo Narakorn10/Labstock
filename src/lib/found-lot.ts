@@ -50,6 +50,18 @@ export async function saveFoundLot(user: AuthenticatedUser, input: FoundLot, sco
   if (from === undefined) return invalid("ไม่พบ Lot ที่จะย้ายยอดออก", lots);
   if (from && from.qty < qty) return invalid(`Lot ${from.lotNo} ในระบบมี ${from.qty} น้อยกว่าจำนวนที่จะย้าย`, lots);
 
+  // Across departments on purpose: (item, lot, received day) is unique in the whole table. A row of this department at
+  // quantity 0 is used again below, so only the others are in the way.
+  const taken = await sql`
+    SELECT 1 FROM inventory t
+    WHERE LOWER(t.item_id) = LOWER(${item.item_id}) AND LOWER(TRIM(t.lot_no)) = LOWER(${lotNo}) AND t.received_on = CURRENT_DATE
+      AND NOT EXISTS (
+        SELECT 1 FROM inventory i
+        WHERE LOWER(i.item_id) = LOWER(${item.item_id}) AND LOWER(TRIM(i.lot_no)) = LOWER(${lotNo}) AND i.quantity = 0${andDeptWrite(scope, "i")}
+      )
+  ` as unknown[];
+  if (taken.length) return invalid("Lot นี้ถูกรับเข้าวันนี้แล้ว ให้บันทึกที่หน้ารับเข้า", lots);
+
   // The same text as a manual adjustment, so the history pages read it the same way. Not the receiving text: usage
   // reports count that one as stock received.
   const addedAction = buildAdjustmentAction({ oldQty: 0, newQty: qty, reason: from ? `เบิกจากใบงานนับ: ย้ายยอดจาก Lot ${from.lotNo}` : "เบิกจากใบงานนับ: พบ Lot ที่ไม่มีในระบบ" });

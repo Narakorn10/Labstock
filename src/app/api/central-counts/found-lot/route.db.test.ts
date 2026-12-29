@@ -101,6 +101,14 @@ describe("POST /api/central-counts/found-lot", () => {
     expect(await logs()).toHaveLength(0);
   });
 
+  it("explains a lot number that another department received today", async () => {
+    await sql.db.exec(`INSERT INTO inventory (id, item_id, lot_no, exp_date, quantity, received_on, department_id) VALUES (103, '${ITEM}', 'NEW1', '2099-03-01', 1, CURRENT_DATE, 1)`);
+    const { status, body } = await post(found);
+    expect([status, body.status]).toEqual([200, "INVALID"]);
+    expect(body.message).toContain("รับเข้าวันนี้แล้ว");
+    expect(await logs()).toHaveLength(0);
+  });
+
   it("needs the central count menu, and is closed to vendors", async () => {
     mocks.roleHasMenu.mockResolvedValue(false);
     expect((await post(found)).status).toBe(403);

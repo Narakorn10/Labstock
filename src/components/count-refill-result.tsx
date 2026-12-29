@@ -58,6 +58,8 @@ function describe(problem: RefillProblem, workOrderId: number | null) {
       return { reason: `Lot ถูกเบิกไปก่อนหน้า เหลือ ${problem.available ?? 0} จากที่ต้องเบิก ${problem.requiredQty ?? "-"}`, next: `เปิด${order} กด "โหลด Lot ล่าสุด" แล้วยืนยันอีกครั้ง` };
     case "LOT_INVALID":
       return { reason: "Lot ที่เลือกไม่มีแล้วหรือไม่ใช่ของน้ำยานี้", next: `เปิด${order} กด "โหลด Lot ล่าสุด" แล้วยืนยันอีกครั้ง` };
+    case "LOT_EXPIRED":
+      return { reason: "Lot ที่เลือกหมดอายุแล้ว", next: `เปิด${order} กด "โหลด Lot ล่าสุด" เลือก Lot ที่ยังไม่หมดอายุ แล้วยืนยันอีกครั้ง` };
     case "QTY_MISMATCH":
       return { reason: "ยอดที่ส่งไม่ตรงกับยอดที่ต้องเบิกในใบงาน", next: "รีเฟรชหน้า ตรวจยอดนับให้ถูกต้อง แล้วยืนยันอีกครั้ง" };
     case "INACTIVE":

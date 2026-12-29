@@ -251,7 +251,7 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
       FROM count_work_order_items i JOIN locked_order o ON o.id = i.work_order_id WHERE i.required_qty > 0
         AND NOT EXISTS (SELECT 1 FROM master_data m WHERE LOWER(m.item_id) = LOWER(i.item_id) AND m.is_active = FALSE)
     ), locked_inventory AS (
-      SELECT inv.id, inv.item_id, inv.lot_no, inv.quantity FROM inventory inv WHERE inv.id IN (SELECT inventory_id FROM requested)${andDeptWrite(scope, "inv")} FOR UPDATE
+      SELECT inv.id, inv.item_id, inv.lot_no, inv.quantity, inv.exp_date FROM inventory inv WHERE inv.id IN (SELECT inventory_id FROM requested)${andDeptWrite(scope, "inv")} FOR UPDATE
     ), item_checks AS (
       SELECT t.item_key, COALESCE(p.item_id, m.item_id, t.raw_item_id) AS item_id, COALESCE(p.name, m.name) AS name,
         p.work_item_id, p.required_qty, t.qty AS requested_qty, rf.refilled_at, rf.refilled_order_id,
@@ -264,6 +264,8 @@ export async function confirmCountWorkOrder(user: AuthenticatedUser, id: number,
           WHEN t.qty > p.required_qty OR (t.qty < p.required_qty AND st.usable >= p.required_qty) THEN 'QTY_MISMATCH'
           WHEN EXISTS (SELECT 1 FROM requested r LEFT JOIN locked_inventory li ON li.id = r.inventory_id AND LOWER(li.item_id) = r.item_key
             WHERE r.item_key = t.item_key AND li.id IS NULL) THEN 'LOT_INVALID'
+          WHEN EXISTS (SELECT 1 FROM requested r JOIN locked_inventory li ON li.id = r.inventory_id
+            WHERE r.item_key = t.item_key AND li.exp_date < (NOW() AT TIME ZONE 'Asia/Bangkok')::date) THEN 'LOT_EXPIRED'
           WHEN EXISTS (SELECT 1 FROM requested r JOIN locked_inventory li ON li.id = r.inventory_id
             WHERE r.item_key = t.item_key AND li.quantity < r.qty) THEN 'INSUFFICIENT'
         END AS reason
