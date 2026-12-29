@@ -205,6 +205,30 @@ const makeLastWeek = (orderId: number) => sql.db.exec(`
     WHERE work_order_item_id IN (SELECT id FROM count_work_order_items WHERE work_order_id = ${orderId});
 `);
 
+describe("listCountWorkOrders dispensed counts (real Postgres)", () => {
+  let id: number;
+  beforeEach(async () => { id = (await seedOrder()).id; });
+  const counted = async () => {
+    const { itemCount, dispensedCount, neededCount, status: state } = (await listCountWorkOrders(owner, legacy))[0];
+    return { itemCount, dispensedCount, neededCount, state };
+  };
+
+  it("counts an item taken from two lots once and leaves out items that needed nothing", async () => {
+    await sql.db.exec("INSERT INTO inventory (item_id, lot_no, quantity) VALUES ('R1','L1B',100)");
+    await saveCountWorkOrder(owner, "เคมี", counts(4, 6, 10), legacy);
+    await confirmCountWorkOrder(owner, id, [alloc("R1", 1, 2), alloc("R1", 4, 4)], audit, legacy);
+    expect(await counted()).toEqual({ itemCount: 3, dispensedCount: 1, neededCount: 2, state: "OPEN" });
+
+    await cancelCountWorkOrder(owner, id, legacy);
+    expect(await counted()).toEqual({ itemCount: 3, dispensedCount: 1, neededCount: 2, state: "CANCELLED" });
+  });
+
+  it("reports 0 dispensed for an order cancelled before any refill", async () => {
+    await cancelCountWorkOrder(owner, id, legacy);
+    expect(await counted()).toEqual({ itemCount: 3, dispensedCount: 0, neededCount: 3, state: "CANCELLED" });
+  });
+});
+
 describe("count work orders restart every week", () => {
   let id: number;
   beforeEach(async () => { id = (await seedOrder()).id; });

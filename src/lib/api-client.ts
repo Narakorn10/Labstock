@@ -247,6 +247,10 @@ export interface CountWorkOrderSummary {
   /** OPEN order left over from an earlier week: read-only, count again. */
   expired?: boolean;
   itemCount: number;
+  /** Items already dispensed from this order. */
+  dispensedCount: number;
+  /** Items that needed a refill, dispensed ones included. */
+  neededCount: number;
   createdAt: string;
   updatedAt: string;
 }

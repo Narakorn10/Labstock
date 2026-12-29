@@ -45,9 +45,13 @@ export async function listCountWorkOrders(user: AuthenticatedUser, scope: Depart
     SELECT w.id, w.owner_username AS "ownerUsername", w.job_type AS "jobType", w.status,
            w.created_at AS "createdAt", w.updated_at AS "updatedAt", w.confirmed_at AS "confirmedAt",
            (w.status = 'OPEN' AND w.updated_at < ${WEEK_START}) AS expired,
-           COUNT(i.id)::int AS "itemCount"
+           COUNT(i.id)::int AS "itemCount",
+           COUNT(i.id) FILTER (WHERE d.dispensed)::int AS "dispensedCount",
+           -- Dispensing sets required_qty to 0, so dispensed items are added back here.
+           COUNT(i.id) FILTER (WHERE d.dispensed OR i.required_qty > 0)::int AS "neededCount"
     FROM count_work_orders w
     LEFT JOIN count_work_order_items i ON i.work_order_id = w.id
+    LEFT JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM count_work_order_allocations a WHERE a.work_order_item_id = i.id) AS dispensed) d ON TRUE
     WHERE (${isReviewer} OR LOWER(w.owner_username) = LOWER(${user.username}))${andDept(scope, "w")}
     GROUP BY w.id
     ORDER BY CASE w.status WHEN 'OPEN' THEN 0 ELSE 1 END, w.updated_at DESC

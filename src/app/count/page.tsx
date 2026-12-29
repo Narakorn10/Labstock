@@ -25,6 +25,7 @@ import CountEntryControl from "@/components/count-entry-control";
 import RefillLotPicker from "@/components/refill-lot-picker";
 import { bangkokToday } from "@/lib/bangkok-date";
 import { groupBy, inGroup, keepAvailable, machineGroups, nextPendingId, splitByUse, typeGroups } from "@/lib/count-entry";
+import { countOrderState } from "@/lib/count-order-state";
 import { countStorageKey, parseDrafts, splitByDay, type CountDraft } from "@/lib/count-local-state";
 import { checkRows, defaultRows, expiredQty, usableQty, type LotRow } from "@/lib/refill-allocation";
 import { parseApiError, type ApiErrorInfo } from "@/lib/api-errors-client";
@@ -56,12 +57,6 @@ interface RefillPreview {
   items: RefillPreviewItem[];
   today: string;
 }
-
-const WORK_ORDER_STATE: Record<CountWorkOrderSummary["status"], { label: string; className: string }> = {
-  OPEN: { label: "กำลังนับ", className: "bg-warn-bg text-warn" },
-  CONFIRMED: { label: "เสร็จแล้ว", className: "bg-ok-bg text-ok" },
-  CANCELLED: { label: "ยกเลิก", className: "bg-gray-100 text-gray-700" },
-};
 
 const formatShortDate = (value?: string) => {
   if (!value) return "-";
@@ -536,7 +531,7 @@ export default function CountPage() {
           <div className="mt-4 space-y-3">
             {workOrders.length === 0 && <p className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-xs text-ink-muted">ยังไม่มีใบงาน</p>}
             {workOrders.slice(0, 5).map((order) => {
-              const state = order.expired ? { label: "หมดรอบ", className: "bg-gray-100 text-gray-700" } : WORK_ORDER_STATE[order.status];
+              const state = countOrderState(order);
               return (
                 <Link key={order.id} href={`/count/work-orders/${order.id}`} className="block rounded-xl border border-line p-3.5 hover:border-gray-400">
                   <div className="flex items-start justify-between gap-2">

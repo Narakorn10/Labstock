@@ -7,8 +7,11 @@ import CountEntryControl from "@/components/count-entry-control";
 import RefillLotPicker from "@/components/refill-lot-picker";
 import { useAuth } from "@/components/auth-provider";
 import { apiClient, type Lot } from "@/lib/api-client";
+import { parseApiError } from "@/lib/api-errors-client";
 import { countRunFinished, countRunTiming } from "@/lib/work-timing";
+import { usePopup } from "@/components/popup/popup-provider";
 import { bangkokToday } from "@/lib/bangkok-date";
+import { countOrderState } from "@/lib/count-order-state";
 import { checkRows, expiredQty, rowsFor, usableQty, type LotChoice, type LotRow } from "@/lib/refill-allocation";
 
 type Allocation = { inventoryId: number; qty: number; lotNo?: string | null; createdAt?: string };
@@ -25,6 +28,7 @@ const formatDateTime = (value?: string) => {
 
 export default function WorkOrderDetail({ params }: { params: Promise<{ id: string }> }) {
   const { user } = useAuth();
+  const { confirm } = usePopup();
   const id = Number(use(params).id); const [order, setOrder] = useState<Order | null>(null); const [lots, setLots] = useState<Lot[]>([]); const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false); const [result, setResult] = useState<RefillOutcome[] | null>(null);
   const [choices, setChoices] = useState<Record<string, LotChoice>>({});
@@ -49,6 +53,7 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
   const openItems = order.items.filter((item) => !isDispensed(item));
   const dispensedItems = order.items.filter(isDispensed);
   const pendingItems = order.items.filter(isPending);
+  const neededCount = dispensedItems.length + openItems.filter((item) => Number(item.requiredQty) > 0).length;
   const isEarlier = (item: Item) => !item.edited && (!item.countedAt || bangkokToday(new Date(item.countedAt)) !== today);
   const isHeld = (item: Item) => isEarlier(item) && !useOldCount[item.itemId];
   const readyItems = pendingItems.filter((item) => plans.get(item.itemId)?.complete && !isHeld(item));
@@ -94,6 +99,29 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
     setBusy(false);
   };
 
+  const handleCancel = async () => {
+    const agreed = await confirm({
+      title: "ยกเลิกใบงานนี้?",
+      description: dispensedItems.length
+        ? `เบิกไปแล้ว ${dispensedItems.length} จาก ${neededCount} รายการ ของที่เบิกแล้วจะไม่คืนเข้าคลัง ส่วนที่เหลือจะเบิกจากใบนี้ไม่ได้อีก`
+        : "ยังไม่ได้เบิกรายการใด หลังยกเลิกจะเบิกจากใบนี้ไม่ได้อีก",
+      confirmLabel: "ยกเลิกใบงาน",
+      cancelLabel: "ไม่ยกเลิก",
+      destructive: true,
+    });
+    if (!agreed) return;
+    setBusy(true);
+    try {
+      await apiClient.cancelCountWorkOrder(id);
+      setMessage("ยกเลิกใบงานแล้ว");
+      await reload().catch(() => undefined);
+    } catch (error: unknown) {
+      setMessage(parseApiError(error, "ยกเลิกใบงานไม่สำเร็จ").message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const renderStatus = (item: Item) => {
     if (item.isActive === false) return <b className="rounded-full bg-gray-100 px-3 py-1 text-sm text-gray-600">ปิดใช้งานแล้ว · ไม่ต้องเบิก</b>;
     if (Number(item.requiredQty) <= 0) return <b className="text-sm text-gray-500">ไม่ต้องเบิก</b>;
@@ -105,7 +133,7 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
   };
 
   return <section className="mx-auto max-w-5xl space-y-5">
-    <div><h1 className="text-2xl font-black">ใบงาน: {order.jobType || "ทุกหน่วยงาน"}</h1><p className="text-sm text-gray-500">สถานะ {order.expired ? "หมดรอบ" : order.status} · Lot ที่แสดงเป็นยอดสดจากคลังกลาง</p></div>
+    <div><h1 className="text-2xl font-black">ใบงาน: {order.jobType || "ทุกหน่วยงาน"}</h1><p className="text-sm text-gray-500">สถานะ {countOrderState({ ...order, dispensedCount: dispensedItems.length, neededCount }).label} · Lot ที่แสดงเป็นยอดสดจากคลังกลาง</p></div>
     {order.expired && <p className="rounded-xl bg-amber-50 p-3 font-bold text-amber-800">ใบงานของสัปดาห์ก่อน ดูได้อย่างเดียว กรุณา<Link href="/count" className="underline underline-offset-4">นับใหม่</Link></p>}
     {message && <p className="rounded-xl bg-amber-50 p-3 font-bold text-amber-800">{message}</p>}
     <div className="space-y-3">{openItems.map((item) => <article key={item.itemId} className="rounded-2xl border bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-black">{item.name}</p><p className="text-xs text-gray-500">เป้าหมาย {item.weeklyTarget} {item.unit} · revision {item.revision}</p></div><div className="font-bold"><p className="mb-1 text-sm">นับได้</p><CountEntryControl itemId={item.itemId} name={item.name} unit={item.unit} target={Number(item.weeklyTarget)} actual={item.countedQty === "" ? "" : Number(item.countedQty)} disabled={!editable || busy || item.isActive === false} onChange={(value) => setCounted(item.itemId, value)} onEnter={() => undefined} /></div>{renderStatus(item)}</div>
@@ -130,7 +158,7 @@ export default function WorkOrderDetail({ params }: { params: Promise<{ id: stri
       <button disabled={busy || editedItems.length > 0 || wrongCount > 0 || (pendingItems.length > 0 && !readyItems.length)} onClick={handleConfirm} className="rounded-xl bg-ink px-5 py-3 font-bold text-white disabled:opacity-50">{busy ? "กำลังเบิก..." : pendingItems.length ? `ยืนยันเบิก ${readyItems.length} รายการที่ครบ` : "ปิดใบงาน"}</button>
       <button disabled={busy} onClick={() => reload().then(() => setMessage("โหลด Lot ล่าสุดแล้ว")).catch((e) => setMessage(e.response?.data?.error || "โหลดใบงานไม่สำเร็จ"))} className="rounded-xl border px-5 py-3 font-bold disabled:opacity-50">โหลด Lot ล่าสุด</button>
       </>}
-      <button disabled={busy} onClick={() => apiClient.cancelCountWorkOrder(id).then(() => { setMessage("ยกเลิกใบงานแล้ว"); reload(); })} className="rounded-xl border border-red-200 px-5 py-3 font-bold text-red-700 disabled:opacity-50">ยกเลิกใบงาน</button>
+      <button disabled={busy} onClick={handleCancel} className="rounded-xl border border-red-200 px-5 py-3 font-bold text-red-700 disabled:opacity-50">ยกเลิกใบงาน</button>
     </div>}
     {dispensedItems.length > 0 && <details className="rounded-2xl border bg-white p-4">
       <summary className="cursor-pointer font-black">เบิกแล้ว ({dispensedItems.length} รายการ)</summary>
